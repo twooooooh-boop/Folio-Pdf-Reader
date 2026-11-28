@@ -1,0 +1,952 @@
+package com.forai.folio
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.PointF
+import android.graphics.RectF
+import android.util.LruCache
+import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import android.widget.OverScroller
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import kotlin.math.ceil
+import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+
+enum class Tool { VIEW, SELECT, PEN, MARKER, ERASER, RECT, OVAL, LINE, ARROW, TEXT, NOTE, SIGN }
+
+class TextSel(val page: Int, var a: Int, var b: Int, val words: List<Word>) {
+    val lo get() = min(a, b)
+    val hi get() = max(a, b)
+
+    fun text(): String = words.subList(lo, hi + 1).joinToString(" ") { it.text }
+
+    /** One rectangle per visual line of the selection. */
+    fun lineRects(): List<RectF> {
+        val out = ArrayList<RectF>()
+        var cur: RectF? = null
+        for (i in lo..hi) {
+            val r = words[i].r
+            val c = cur
+            if (c != null && r.centerY() > c.top && r.centerY() < c.bottom) c.union(r)
+            else {
+                cur = RectF(r)
+                out.add(cur)
+            }
+        }
+        return out
+    }
+}
+
+/**
+ * Continuous-scroll PDF surface: tiled rendering, pinch zoom, fling, text selection, search highlights,
+ * and the touch handling for every annotation tool.
+ */
+class PdfView(ctx: Context) : View(ctx) {
+    interface Host {
+        fun onPage(page: Int, count: Int)
+        fun onTapEmpty()
+        fun onTextSelection(sel: TextSel?)
+        fun onAnnotSelected(a: Annot?)
+        fun onEditText(a: Annot)
+        fun onForm(w: FormWidget)
+        fun onLink(l: LinkItem)
+        fun onPlace(tool: Tool, page: Int, x: Float, y: Float)
+        fun onMessage(m: String)
+    }
+
+    var host: Host? = null
+    var doc: PdfDoc? = null
+        private set
+    var store: AnnotStore? = null
+        private set
+    var tool = Tool.VIEW
+        set(v) {
+            if (field != v) {
+                cancelInteraction()
+                field = v
+                if (v != Tool.SELECT) select(null)
+                if (v != Tool.VIEW) clearTextSelection()
+                invalidate()
+            }
+        }
+    var curColor = Color.RED
+    var curWidth = 2f
+    var night = false
+        set(v) {
+            field = v
+            invalidate()
+        }
+    var hits: List<SearchHit> = emptyList()
+    var hitIndex = -1
+    var selected: Annot? = null
+        private set
+    var textSel: TextSel? = null
+        private set
+    var zoom = 1f
+        private set
+    var currentPage = 0
+        private set
+
+    // layout, in page points
+    private var pw = FloatArray(0)
+    private var ph = FloatArray(0)
+    private var docY = FloatArray(0)
+    private var maxW = 1f
+    private var contentW = 1f
+    private var totalH = 1f
+    private var fit = 1f
+    private var panX = 0f
+    private var panY = 0f
+
+    private val density = resources.displayMetrics.density
+    private fun dp(v: Float) = v * density
+    private fun docX(i: Int) = PADX + (maxW - pw[i]) / 2
+    private val ppp get() = fit * zoom
+
+    // rendering
+    private val cache = object : LruCache<String, Bitmap>(max(24 shl 20, (Runtime.getRuntime().maxMemory() / 4).toInt())) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+    private val pending = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var wanted: Set<String> = emptySet()
+    private val renderExec = Executors.newSingleThreadExecutor()
+    private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val pagePaint = Paint()
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val invert = ColorMatrixColorFilter(
+        ColorMatrix(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))
+    )
+
+    // interaction
+    private val flinger = OverScroller(ctx)
+    private var multi = false
+    private var cur: Annot? = null
+    private var startPt = PointF()
+    private var lastX = 0f
+    private var lastY = 0f
+    private var lastFx = 0f
+    private var lastFy = 0f
+    private var selecting = false
+    private var anim: ValueAnimator? = null
+    private var thumbUntil = 0L
+    private var scrub = false
+
+    private enum class Drag { NONE, MOVE, RESIZE }
+
+    private var drag = Drag.NONE
+    private var dragHandle = 0
+    private var dragBefore: Annot? = null
+    private var dragged = false
+
+    private class Req(val key: String, val page: Int, val scale: Float, val ox: Int, val oy: Int, val w: Int, val h: Int)
+
+    private val scaleDetector = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
+            lastFx = d.focusX
+            lastFy = d.focusY
+            flinger.forceFinished(true)
+            return true
+        }
+
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            panX += d.focusX - lastFx
+            panY += d.focusY - lastFy
+            lastFx = d.focusX
+            lastFy = d.focusY
+            zoomAt(zoom * d.scaleFactor, d.focusX, d.focusY)
+            return true
+        }
+    }).also { it.isQuickScaleEnabled = false }
+
+    private val gestures = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent): Boolean {
+            flinger.forceFinished(true)
+            startDragIfAny(e)
+            return true
+        }
+
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            onTap(e.x, e.y)
+            return true
+        }
+
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            val s = selected
+            if (tool == Tool.SELECT && s != null && (s.kind == Kind.TEXT || s.kind == Kind.NOTE)) {
+                val pg = pageAt(e.y)
+                if (pg == s.page) {
+                    val p = toPage(pg, e.x, e.y)
+                    if (s.hit(p.x, p.y, dp(10f) / ppp)) {
+                        host?.onEditText(s)
+                        return true
+                    }
+                }
+            }
+            animateZoom(if (zoom > 1.4f) 1f else 2.5f, e.x, e.y)
+            return true
+        }
+
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            if (drag != Drag.NONE) {
+                dragAnnot(e2)
+                return true
+            }
+            panX -= dx
+            panY -= dy
+            clamp()
+            showThumb()
+            invalidate()
+            return true
+        }
+
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+            if (drag != Drag.NONE) return true
+            val cw = contentW * ppp
+            val ch = totalH * ppp
+            val minX = if (cw <= width) panX.toInt() else (width - cw).toInt()
+            val maxX = if (cw <= width) panX.toInt() else 0
+            val minY = if (ch <= height) 0 else (height - ch).toInt()
+            flinger.fling(panX.toInt(), panY.toInt(), vx.toInt(), vy.toInt(), minX, maxX, minY, 0)
+            postInvalidateOnAnimation()
+            return true
+        }
+
+        override fun onLongPress(e: MotionEvent) {
+            longPress(e)
+        }
+    })
+
+    companion object {
+        const val GAP = 10f
+        const val PADX = 6f
+        const val TILE = 512
+    }
+
+    // ------------------------------------------------------------------ public API
+
+    fun setDocument(d: PdfDoc?, s: AnnotStore?, page: Int) {
+        cancelInteraction()
+        doc = d
+        store = s
+        selected = null
+        textSel = null
+        hits = emptyList()
+        hitIndex = -1
+        cache.evictAll()
+        pending.clear()
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+        relayout()
+        if (d != null) goToPage(page.coerceIn(0, d.pageCount - 1))
+        invalidate()
+    }
+
+    /** Call after pages were rotated, moved, added or removed. */
+    fun structureChanged() {
+        val keep = currentPage
+        relayout()
+        goToPage(min(keep, max((doc?.pageCount ?: 1) - 1, 0)))
+        invalidate()
+    }
+
+    fun goToPage(p: Int) {
+        if (doc == null || p < 0 || p >= docY.size) return
+        flinger.forceFinished(true)
+        panY = -(docY[p] - GAP / 2) * ppp
+        clamp()
+        invalidate()
+    }
+
+    fun showRect(page: Int, r: RectF) {
+        if (doc == null || page < 0 || page >= docY.size) return
+        if (zoom < 1.3f) zoomAt(1.5f, width / 2f, height / 2f)
+        val cy = (docY[page] + r.centerY()) * ppp
+        panY = height / 2f - cy
+        val cx = (docX(page) + r.centerX()) * ppp
+        panX = width / 2f - cx
+        clamp()
+        invalidate()
+    }
+
+    fun select(a: Annot?) {
+        if (selected === a) return
+        selected = a
+        host?.onAnnotSelected(a)
+        invalidate()
+    }
+
+    fun clearTextSelection() {
+        if (textSel != null) {
+            textSel = null
+            host?.onTextSelection(null)
+            invalidate()
+        }
+    }
+
+    fun refresh() = invalidate()
+
+    // ------------------------------------------------------------------ layout
+
+    private fun relayout() {
+        val d = doc ?: return
+        val n = d.pageCount
+        pw = FloatArray(n)
+        ph = FloatArray(n)
+        docY = FloatArray(n)
+        var y = GAP
+        var mw = 1f
+        for (i in 0 until n) {
+            val g = d.geoms[i]
+            pw[i] = g.dispW
+            ph[i] = g.dispH
+            docY[i] = y
+            y += ph[i] + GAP
+            mw = max(mw, pw[i])
+        }
+        maxW = mw
+        contentW = mw + 2 * PADX
+        totalH = y
+        fit = if (width > 0) width / contentW else 1f
+        clamp()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        super.onSizeChanged(w, h, ow, oh)
+        val oldFit = fit
+        relayout()
+        if (oldFit > 0f && ow > 0) panY *= fit / oldFit
+        clamp()
+    }
+
+    private fun clamp() {
+        val cw = contentW * ppp
+        val ch = totalH * ppp
+        panX = if (cw <= width) (width - cw) / 2f else panX.coerceIn(width - cw, 0f)
+        panY = if (ch <= height) 0f else panY.coerceIn(height - ch, 0f)
+    }
+
+    private fun zoomAt(nzIn: Float, fx: Float, fy: Float) {
+        val nz = nzIn.coerceIn(0.5f, 8f)
+        val k = nz / zoom
+        panX = fx - (fx - panX) * k
+        panY = fy - (fy - panY) * k
+        zoom = nz
+        clamp()
+        invalidate()
+    }
+
+    private fun animateZoom(target: Float, fx: Float, fy: Float) {
+        anim?.cancel()
+        val start = zoom
+        val a = ValueAnimator.ofFloat(0f, 1f)
+        a.duration = 220
+        a.addUpdateListener { zoomAt(start + (target - start) * (it.animatedValue as Float), fx, fy) }
+        a.start()
+        anim = a
+    }
+
+    private fun showThumb() {
+        thumbUntil = System.currentTimeMillis() + 1300
+    }
+
+    override fun computeScroll() {
+        if (flinger.computeScrollOffset()) {
+            panX = flinger.currX.toFloat()
+            panY = flinger.currY.toFloat()
+            clamp()
+            showThumb()
+            postInvalidateOnAnimation()
+        }
+    }
+
+    // ------------------------------------------------------------------ coordinates
+
+    private fun pageAt(sy: Float): Int {
+        val p = ppp
+        for (i in docY.indices) {
+            val t = panY + docY[i] * p
+            val b = t + ph[i] * p
+            if (sy in t..b) return i
+            if (t > sy) break
+        }
+        return -1
+    }
+
+    private fun toPage(pg: Int, sx: Float, sy: Float) =
+        PointF((sx - panX) / ppp - docX(pg), (sy - panY) / ppp - docY[pg])
+
+    private fun clampToPage(pg: Int, p: PointF) {
+        p.x = p.x.coerceIn(0f, pw[pg])
+        p.y = p.y.coerceIn(0f, ph[pg])
+    }
+
+    private fun screenRect(pg: Int, r: RectF): RectF {
+        val p = ppp
+        val l = panX + (docX(pg) + r.left) * p
+        val t = panY + (docY[pg] + r.top) * p
+        return RectF(l, t, l + r.width() * p, t + r.height() * p)
+    }
+
+    // ------------------------------------------------------------------ drawing
+
+    override fun onDraw(c: Canvas) {
+        c.drawColor(if (night) 0xFF0C0D10.toInt() else 0xFFDDE1E8.toInt())
+        val d = doc ?: return
+        val p = ppp
+        val wantedNow = HashSet<String>()
+        val reqs = ArrayList<Req>()
+        var first = -1
+        var last = -1
+        for (i in docY.indices) {
+            val top = panY + docY[i] * p
+            val h = ph[i] * p
+            if (top + h < 0) continue
+            if (top > height) break
+            if (first < 0) first = i
+            last = i
+            drawPage(c, d, i, top, p, wantedNow, reqs)
+        }
+        if (first >= 0) {
+            for (i in intArrayOf(first - 1, last + 1)) {
+                if (i < 0 || i >= docY.size) continue
+                val key = baseKey(d, i)
+                wantedNow.add(key)
+                if (cache.get(key) == null) reqs.add(baseReq(d, i, key))
+            }
+        }
+        wanted = wantedNow
+        for (r in reqs) request(d, r)
+        drawThumb(c, p)
+        updateCurrentPage(p)
+    }
+
+    private fun baseKey(d: PdfDoc, i: Int) = "${d.gen}:b:$i"
+
+    private fun baseReq(d: PdfDoc, i: Int, key: String): Req {
+        val g = d.geoms.getOrNull(i)
+        val w = ceil((g?.dispW ?: 1f) * fit).toInt().coerceAtLeast(1)
+        val h = ceil((g?.dispH ?: 1f) * fit).toInt().coerceAtLeast(1)
+        return Req(key, i, fit, 0, 0, w, h)
+    }
+
+    private fun drawPage(c: Canvas, d: PdfDoc, i: Int, top: Float, p: Float, wantedNow: MutableSet<String>, reqs: MutableList<Req>) {
+        val left = panX + docX(i) * p
+        val w = pw[i] * p
+        val h = ph[i] * p
+        pagePaint.color = if (night) 0xFF111111.toInt() else Color.WHITE
+        c.drawRect(left, top, left + w, top + h, pagePaint)
+        bmpPaint.colorFilter = if (night) invert else null
+
+        val bk = baseKey(d, i)
+        wantedNow.add(bk)
+        val base = cache.get(bk)
+        if (base != null) c.drawBitmap(base, null, RectF(left, top, left + w, top + h), bmpPaint)
+        else reqs.add(0, baseReq(d, i, bk))
+
+        if (zoom > 1.15f) {
+            val level = ceil(ln(zoom.toDouble()) / ln(2.0) * 2).toInt().coerceIn(1, 6)
+            val rs = fit * 2.0.pow(level / 2.0).toFloat()
+            val pagePxW = ceil(pw[i] * rs).toInt()
+            val pagePxH = ceil(ph[i] * rs).toInt()
+            val k = p / rs
+            val x0 = max(0f, -left) / k
+            val x1 = min(w, width - left) / k
+            val y0 = max(0f, -top) / k
+            val y1 = min(h, height - top) / k
+            if (x1 > x0 && y1 > y0) {
+                val tx0 = (x0 / TILE).toInt()
+                val tx1 = ((x1 - 1) / TILE).toInt().coerceAtLeast(tx0)
+                val ty0 = (y0 / TILE).toInt()
+                val ty1 = ((y1 - 1) / TILE).toInt().coerceAtLeast(ty0)
+                for (ty in ty0..ty1) for (tx in tx0..tx1) {
+                    val tw = min(TILE, pagePxW - tx * TILE)
+                    val th = min(TILE, pagePxH - ty * TILE)
+                    if (tw <= 0 || th <= 0) continue
+                    val key = "${d.gen}:$level:$i:$tx:$ty"
+                    wantedNow.add(key)
+                    val bmp = cache.get(key)
+                    if (bmp != null) {
+                        val dl = left + tx * TILE * k
+                        val dt = top + ty * TILE * k
+                        c.drawBitmap(bmp, null, RectF(dl, dt, dl + tw * k + 0.6f, dt + th * k + 0.6f), bmpPaint)
+                    } else reqs.add(Req(key, i, rs, tx * TILE, ty * TILE, tw, th))
+                }
+            }
+        }
+
+        if (tool == Tool.VIEW && flinger.isFinished) {
+            d.prefetchText(i) { invalidate() }
+            d.prefetchExtras(i) { invalidate() }
+        }
+
+        c.save()
+        c.clipRect(left, top, left + w, top + h)
+        c.translate(left, top)
+        c.scale(p, p)
+        drawOverlay(c, d, i)
+        c.restore()
+
+        val s = selected
+        if (s != null && s.page == i) drawSelectionBox(c, i, s)
+    }
+
+    private fun drawOverlay(c: Canvas, d: PdfDoc, i: Int) {
+        if (tool == Tool.VIEW) {
+            d.cachedExtras(i)?.let { ex ->
+                fill.color = 0x2A3D7BFF
+                stroke.color = 0x883D7BFF.toInt()
+                stroke.strokeWidth = 0.8f
+                for (wd in ex.widgets) {
+                    c.drawRect(wd.r, fill)
+                    c.drawRect(wd.r, stroke)
+                }
+            }
+        }
+        val s = store
+        if (s != null) for (a in s.list) if (a.page == i) a.draw(c)
+        cur?.let { if (it.page == i) it.draw(c) }
+
+        if (hits.isNotEmpty()) {
+            for ((k, h) in hits.withIndex()) {
+                if (h.page != i) continue
+                fill.color = if (k == hitIndex) 0x99FF8A00.toInt() else 0x66FFD400
+                for (r in h.rects) c.drawRect(r, fill)
+            }
+        }
+        textSel?.let { ts ->
+            if (ts.page == i) {
+                fill.color = 0x663D7BFF
+                for (r in ts.lineRects()) c.drawRect(r, fill)
+            }
+        }
+    }
+
+    private fun drawSelectionBox(c: Canvas, i: Int, a: Annot) {
+        val r = screenRect(i, a.bounds())
+        r.inset(-dp(3f), -dp(3f))
+        stroke.color = 0xFF3D7BFF.toInt()
+        stroke.strokeWidth = dp(1.5f)
+        stroke.pathEffect = DashPathEffect(floatArrayOf(dp(6f), dp(4f)), 0f)
+        c.drawRect(r, stroke)
+        stroke.pathEffect = null
+        if (a.canResize) {
+            for (pt in corners(r)) {
+                fill.color = Color.WHITE
+                c.drawCircle(pt.x, pt.y, dp(7f), fill)
+                stroke.strokeWidth = dp(2f)
+                c.drawCircle(pt.x, pt.y, dp(7f), stroke)
+            }
+        }
+    }
+
+    private fun corners(r: RectF) = arrayOf(
+        PointF(r.left, r.top), PointF(r.right, r.top), PointF(r.right, r.bottom), PointF(r.left, r.bottom)
+    )
+
+    private fun drawThumb(c: Canvas, p: Float) {
+        val ch = totalH * p
+        if (ch < height * 1.5f) return
+        val now = System.currentTimeMillis()
+        if (now > thumbUntil && !scrub) return
+        val th = max(dp(44f), height * height / ch)
+        val y = (-panY) / (ch - height) * (height - th)
+        fill.color = if (scrub) 0xFF3D7BFF.toInt() else 0x99606670.toInt()
+        c.drawRoundRect(width - dp(8f), y, width - dp(3f), y + th, dp(3f), dp(3f), fill)
+        postInvalidateDelayed(200)
+    }
+
+    private fun updateCurrentPage(p: Float) {
+        val mid = height / 2f
+        var found = currentPage
+        for (i in docY.indices) {
+            val t = panY + docY[i] * p
+            val b = t + ph[i] * p
+            if (mid < b + GAP * p / 2) {
+                found = i
+                break
+            }
+            found = i
+        }
+        if (found != currentPage) {
+            currentPage = found
+            val n = doc?.pageCount ?: 0
+            post { host?.onPage(found, n) }
+        }
+    }
+
+    private fun request(d: PdfDoc, r: Req) {
+        if (!pending.add(r.key)) return
+        renderExec.execute {
+            if (!wanted.contains(r.key) || d !== doc) {
+                pending.remove(r.key)
+                return@execute
+            }
+            val bmp = d.render(r.page, r.scale, r.ox, r.oy, r.w, r.h)
+            Bg.ui.post {
+                pending.remove(r.key)
+                if (bmp != null && d === doc) {
+                    cache.put(r.key, bmp)
+                    invalidate()
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ touch
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (doc == null) return false
+        scaleDetector.onTouchEvent(e)
+        val act = e.actionMasked
+        if (act == MotionEvent.ACTION_DOWN) {
+            multi = false
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
+        if (e.pointerCount > 1 || scaleDetector.isInProgress) {
+            if (!multi) {
+                multi = true
+                cancelInteraction()
+                val cc = MotionEvent.obtain(e)
+                cc.action = MotionEvent.ACTION_CANCEL
+                gestures.onTouchEvent(cc)
+                cc.recycle()
+            }
+            return true
+        }
+        if (multi) {
+            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) multi = false
+            return true
+        }
+        if (scrubTouch(e)) return true
+        return when (tool) {
+            Tool.PEN, Tool.MARKER, Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW -> drawTouch(e)
+            Tool.ERASER -> eraseTouch(e)
+            else -> {
+                val r = gestures.onTouchEvent(e)
+                if (selecting) selectionTouch(e)
+                if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) endDrag()
+                r
+            }
+        }
+    }
+
+    private fun cancelInteraction() {
+        cur = null
+        drag = Drag.NONE
+        dragBefore = null
+        dragged = false
+        scrub = false
+        if (selecting) {
+            selecting = false
+        }
+    }
+
+    private fun scrubTouch(e: MotionEvent): Boolean {
+        val ch = totalH * ppp
+        if (ch < height * 1.5f) return false
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            val visible = System.currentTimeMillis() < thumbUntil
+            if (visible && e.x > width - dp(40f) && (tool == Tool.VIEW || tool == Tool.SELECT)) {
+                scrub = true
+                flinger.forceFinished(true)
+            }
+        }
+        if (!scrub) return false
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                val th = max(dp(44f), height * height / ch)
+                val f = ((e.y - th / 2) / (height - th)).coerceIn(0f, 1f)
+                panY = -f * (ch - height)
+                clamp()
+                showThumb()
+                invalidate()
+            }
+            else -> {
+                scrub = false
+                invalidate()
+            }
+        }
+        return true
+    }
+
+    private fun newAnnot(pg: Int): Annot {
+        val a = when (tool) {
+            Tool.RECT -> Annot(pg, Kind.RECT)
+            Tool.OVAL -> Annot(pg, Kind.OVAL)
+            Tool.LINE -> Annot(pg, Kind.LINE)
+            Tool.ARROW -> Annot(pg, Kind.ARROW)
+            else -> Annot(pg, Kind.INK)
+        }
+        a.color = curColor
+        a.width = curWidth
+        if (tool == Tool.MARKER) {
+            a.marker = true
+            a.alpha = 0.4f
+        }
+        return a
+    }
+
+    private fun drawTouch(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val pg = pageAt(e.y)
+                if (pg < 0) return true
+                val a = newAnnot(pg)
+                val p = toPage(pg, e.x, e.y)
+                clampToPage(pg, p)
+                startPt = PointF(p.x, p.y)
+                lastX = e.x
+                lastY = e.y
+                when (a.kind) {
+                    Kind.INK -> a.strokes.add(arrayListOf(PointF(p.x, p.y)))
+                    Kind.LINE, Kind.ARROW -> a.strokes.add(arrayListOf(PointF(p.x, p.y), PointF(p.x, p.y)))
+                    else -> a.rects.add(RectF(p.x, p.y, p.x, p.y))
+                }
+                cur = a
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val a = cur ?: return true
+                val n = e.historySize
+                for (k in 0..n) {
+                    val x = if (k < n) e.getHistoricalX(k) else e.x
+                    val y = if (k < n) e.getHistoricalY(k) else e.y
+                    extend(a, x, y)
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val a = cur
+                cur = null
+                if (a != null) {
+                    extend(a, e.x, e.y)
+                    commit(a)
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> cur = null
+        }
+        invalidate()
+        return true
+    }
+
+    private fun extend(a: Annot, sx: Float, sy: Float) {
+        val p = toPage(a.page, sx, sy)
+        clampToPage(a.page, p)
+        when (a.kind) {
+            Kind.INK -> {
+                if (hypot(sx - lastX, sy - lastY) >= dp(1.5f)) {
+                    a.strokes[0].add(p)
+                    lastX = sx
+                    lastY = sy
+                }
+            }
+            Kind.LINE, Kind.ARROW -> a.strokes[0][1] = p
+            else -> a.rects[0].set(min(startPt.x, p.x), min(startPt.y, p.y), max(startPt.x, p.x), max(startPt.y, p.y))
+        }
+    }
+
+    private fun commit(a: Annot) {
+        val b = a.bounds()
+        val tiny = a.kind != Kind.INK && max(b.width(), b.height()) < 3f + a.width
+        if (tiny) return
+        store?.add(a)
+    }
+
+    private fun eraseTouch(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN || e.actionMasked == MotionEvent.ACTION_MOVE) {
+            val pg = pageAt(e.y)
+            if (pg >= 0) {
+                val p = toPage(pg, e.x, e.y)
+                val hit = store?.topAt(pg, p.x, p.y, dp(10f) / ppp)
+                if (hit != null) {
+                    store?.remove(hit)
+                    invalidate()
+                }
+            }
+        }
+        return true
+    }
+
+    private fun onTap(x: Float, y: Float) {
+        val pg = pageAt(y)
+        val p = if (pg >= 0) toPage(pg, x, y) else null
+        val tol = dp(10f) / ppp
+        when (tool) {
+            Tool.VIEW -> {
+                if (textSel != null) {
+                    clearTextSelection()
+                    return
+                }
+                if (pg >= 0 && p != null) {
+                    val a = store?.topAt(pg, p.x, p.y, tol)
+                    if (a != null && a.kind == Kind.NOTE) {
+                        host?.onEditText(a)
+                        return
+                    }
+                    doc?.cachedExtras(pg)?.let { ex ->
+                        ex.widgets.firstOrNull { it.r.contains(p.x, p.y) }?.let {
+                            host?.onForm(it)
+                            return
+                        }
+                        ex.links.firstOrNull { it.r.contains(p.x, p.y) }?.let {
+                            host?.onLink(it)
+                            return
+                        }
+                    }
+                }
+                host?.onTapEmpty()
+            }
+            Tool.SELECT -> select(if (pg >= 0 && p != null) store?.topAt(pg, p.x, p.y, tol) else null)
+            Tool.TEXT, Tool.NOTE, Tool.SIGN -> if (pg >= 0 && p != null) host?.onPlace(tool, pg, p.x, p.y)
+            else -> {}
+        }
+    }
+
+    // ---- text selection
+
+    private fun wordAt(words: List<Word>, x: Float, y: Float, tol: Float): Int {
+        var best = -1
+        var bd = Float.MAX_VALUE
+        for ((i, w) in words.withIndex()) {
+            val r = w.r
+            val dx = max(max(r.left - x, 0f), x - r.right)
+            val dy = max(max(r.top - y, 0f), y - r.bottom)
+            val dd = hypot(dx, dy)
+            if (dd < bd) {
+                bd = dd
+                best = i
+            }
+        }
+        return if (bd <= tol) best else -1
+    }
+
+    private fun longPress(e: MotionEvent) {
+        if (tool != Tool.VIEW || drag != Drag.NONE) return
+        val d = doc ?: return
+        val pg = pageAt(e.y)
+        if (pg < 0) return
+        val pt = d.cachedText(pg)
+        if (pt == null) {
+            host?.onMessage("Preparing text…")
+            d.prefetchText(pg) { invalidate() }
+            return
+        }
+        val p = toPage(pg, e.x, e.y)
+        val idx = wordAt(pt.words, p.x, p.y, 14f)
+        if (idx < 0) {
+            host?.onMessage(if (pt.words.isEmpty()) "No selectable text on this page" else "No text here")
+            return
+        }
+        textSel = TextSel(pg, idx, idx, pt.words)
+        selecting = true
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        invalidate()
+    }
+
+    private fun selectionTouch(e: MotionEvent) {
+        val ts = textSel ?: return
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val p = toPage(ts.page, e.x, e.y)
+                val idx = wordAt(ts.words, p.x, p.y, Float.MAX_VALUE)
+                if (idx >= 0 && idx != ts.b) {
+                    ts.b = idx
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                selecting = false
+                host?.onTextSelection(ts)
+            }
+        }
+    }
+
+    // ---- moving and resizing the selected annotation
+
+    private fun startDragIfAny(e: MotionEvent) {
+        drag = Drag.NONE
+        dragged = false
+        if (tool != Tool.SELECT) return
+        val a = selected ?: return
+        val pg = a.page
+        val r = screenRect(pg, a.bounds())
+        r.inset(-dp(3f), -dp(3f))
+        if (a.canResize) {
+            val cs = corners(r)
+            for (k in cs.indices) {
+                if (hypot(e.x - cs[k].x, e.y - cs[k].y) <= dp(26f)) {
+                    drag = Drag.RESIZE
+                    dragHandle = k
+                    dragBefore = a.copy()
+                    return
+                }
+            }
+        }
+        val p = toPage(pg, e.x, e.y)
+        if (a.hit(p.x, p.y, dp(12f) / ppp) || a.bounds().contains(p.x, p.y)) {
+            drag = Drag.MOVE
+            dragBefore = a.copy()
+            lastX = e.x
+            lastY = e.y
+        }
+    }
+
+    private fun dragAnnot(e: MotionEvent) {
+        val a = selected ?: return
+        dragged = true
+        if (drag == Drag.MOVE) {
+            a.move((e.x - lastX) / ppp, (e.y - lastY) / ppp)
+            lastX = e.x
+            lastY = e.y
+        } else {
+            val p = toPage(a.page, e.x, e.y)
+            clampToPage(a.page, p)
+            val b = a.bounds()
+            val fixed = when (dragHandle) {
+                0 -> PointF(b.right, b.bottom)
+                1 -> PointF(b.left, b.bottom)
+                2 -> PointF(b.left, b.top)
+                else -> PointF(b.right, b.top)
+            }
+            val nb = RectF(min(fixed.x, p.x), min(fixed.y, p.y), max(fixed.x, p.x), max(fixed.y, p.y))
+            if (nb.width() > 6f && nb.height() > 6f) a.scaleTo(b, nb)
+        }
+        invalidate()
+    }
+
+    private fun endDrag() {
+        val a = selected
+        val before = dragBefore
+        if (drag != Drag.NONE && dragged && a != null && before != null) store?.modified(a, before)
+        drag = Drag.NONE
+        dragBefore = null
+        dragged = false
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        renderExec.shutdownNow()
+    }
+
+    fun clearCaches() {
+        cache.evictAll()
+        pending.clear()
+    }
+
+}

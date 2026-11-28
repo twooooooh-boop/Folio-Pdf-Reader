@@ -1,0 +1,1367 @@
+package com.forai.folio
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.PointF
+import android.graphics.RectF
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
+import android.provider.OpenableColumns
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDCheckBox
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDChoice
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDRadioButton
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTextField
+import java.io.File
+import java.io.IOException
+import kotlin.math.max
+import kotlin.math.min
+
+class MainActivity : Activity(), PdfView.Host, PageOps {
+    private lateinit var ui: Ui
+    private lateinit var root: LinearLayout
+    private lateinit var pdf: PdfView
+    private lateinit var home: ScrollView
+    private lateinit var topBar: LinearLayout
+    private lateinit var titleView: TextView
+    private lateinit var undoBtn: ImageView
+    private lateinit var redoBtn: ImageView
+    private lateinit var saveBtn: ImageView
+    private lateinit var searchBar: LinearLayout
+    private lateinit var searchInput: EditText
+    private lateinit var searchCount: TextView
+    private lateinit var bottom: LinearLayout
+    private lateinit var propsBar: LinearLayout
+    private lateinit var propsColors: FrameLayout
+    private lateinit var widthSeek: SeekBar
+    private lateinit var widthLabel: TextView
+    private lateinit var pageLabel: TextView
+    private lateinit var selBar: LinearLayout
+    private lateinit var annotBar: LinearLayout
+    private val toolButtons = HashMap<Tool, ImageView>()
+    private var shapeTool = Tool.RECT
+    private lateinit var shapeBtn: ImageView
+
+    private var doc: PdfDoc? = null
+    private val store = AnnotStore()
+    private var srcUri: Uri? = null
+    private var docName = "document.pdf"
+    private var structDirty = false
+    private var chrome = true
+    private var pagesPanel: PagesPanel? = null
+    private var searchToken = 0
+    private var selBefore: Annot? = null
+    private var copyFlatten = false
+    private var copyPassword: String? = null
+    private var pendingCopyFile: File? = null
+    private var pendingExtract: List<Int> = emptyList()
+    private val draftRunnable = Runnable { writeDraft() }
+
+    companion object {
+        const val REQ_OPEN = 1
+        const val REQ_MERGE = 2
+        const val REQ_COPY = 3
+        const val REQ_EXTRACT = 4
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        ui = Ui(this)
+        buildUi()
+        setContentView(root)
+        showHome()
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+                if (!handleBack()) finish()
+            }
+        }
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        handleIntent(i)
+    }
+
+    private fun handleIntent(i: Intent?) {
+        val u = i?.data ?: return
+        if (i.action == Intent.ACTION_VIEW) open(u)
+    }
+
+    override fun onConfigurationChanged(c: Configuration) {
+        super.onConfigurationChanged(c)
+        val page = pdf.currentPage
+        val d = doc
+        ui = Ui(this)
+        buildUi()
+        setContentView(root)
+        if (d != null) showDoc(d, page) else showHome()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        srcUri?.let { Prefs.setLastPage(it.toString(), pdf.currentPage) }
+        Bg.ui.removeCallbacks(draftRunnable)
+        if (doc != null && store.dirty) writeDraft()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) {
+            val d = doc
+            doc = null
+            if (d != null) Bg.io.execute { d.close() }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (!handleBack()) super.onBackPressed()
+    }
+
+    private fun handleBack(): Boolean {
+        if (searchBar.visibility == View.VISIBLE) {
+            closeSearch()
+            return true
+        }
+        if (pdf.textSel != null) {
+            pdf.clearTextSelection()
+            return true
+        }
+        if (pdf.selected != null) {
+            pdf.select(null)
+            return true
+        }
+        if (pdf.tool != Tool.VIEW) {
+            setTool(Tool.VIEW)
+            return true
+        }
+        if (doc != null && isDirty()) {
+            confirmLeave { finish() }
+            return true
+        }
+        return false
+    }
+
+    private fun isDirty() = store.dirty || structDirty
+    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+
+    private fun error(title: String, t: Throwable?) {
+        if (isFinishing) return
+        val msg = t?.message ?: t?.javaClass?.simpleName ?: "Unknown error"
+        AlertDialog.Builder(this).setTitle(title).setMessage(msg).setPositiveButton("OK", null).show()
+    }
+
+    // ------------------------------------------------------------------ UI construction
+
+    private fun buildUi() {
+        toolButtons.clear()
+        root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(ui.bar)
+        applyInsets(root)
+
+        // top bar
+        topBar = LinearLayout(this)
+        topBar.gravity = Gravity.CENTER_VERTICAL
+        topBar.setBackgroundColor(ui.bar)
+        topBar.elevation = ui.dpf(4f)
+        titleView = ui.label("Folio", 17f, ui.text, true)
+        titleView.maxLines = 1
+        titleView.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+        titleView.setPadding(ui.dp(16), 0, ui.dp(8), 0)
+        topBar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        undoBtn = ui.icon(Ic.UNDO) { store.undo() }
+        redoBtn = ui.icon(Ic.REDO) { store.redo() }
+        topBar.addView(undoBtn)
+        topBar.addView(redoBtn)
+        topBar.addView(ui.icon(Ic.SEARCH) { toggleSearch() })
+        saveBtn = ui.icon(Ic.SAVE) { saveInPlace(null) }
+        topBar.addView(saveBtn)
+        val moreBtn = ui.icon(Ic.MORE)
+        moreBtn.setOnClickListener { showMenu(moreBtn) }
+        topBar.addView(moreBtn)
+        root.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(56)))
+
+        // search bar
+        searchBar = LinearLayout(this)
+        searchBar.gravity = Gravity.CENTER_VERTICAL
+        searchBar.setBackgroundColor(ui.bar)
+        searchBar.visibility = View.GONE
+        searchInput = EditText(this)
+        searchInput.hint = "Search in document"
+        searchInput.setHintTextColor(ui.sub)
+        searchInput.setTextColor(ui.text)
+        searchInput.setSingleLine(true)
+        searchInput.imeOptions = EditorInfo.IME_ACTION_SEARCH
+        searchInput.setOnEditorActionListener { _, _, _ ->
+            runSearch()
+            true
+        }
+        searchBar.addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also { it.leftMargin = ui.dp(16) })
+        searchCount = ui.label("", 13f, ui.sub)
+        searchCount.setPadding(ui.dp(6), 0, ui.dp(6), 0)
+        searchBar.addView(searchCount)
+        searchBar.addView(ui.icon(Ic.UP, ui.text, 40) { stepHit(-1) })
+        searchBar.addView(ui.icon(Ic.DOWN, ui.text, 40) { stepHit(1) })
+        searchBar.addView(ui.icon(Ic.CLOSE, ui.text, 40) { closeSearch() })
+        root.addView(searchBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(48)))
+
+        // document area
+        val area = FrameLayout(this)
+        pdf = PdfView(this)
+        pdf.host = this
+        pdf.night = Prefs.night
+        area.addView(pdf, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        home = buildHome()
+        area.addView(home, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        pageLabel = ui.label("", 12f, Color.WHITE, true)
+        pageLabel.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(6))
+        pageLabel.background = ui.rounded(0xCC20232B.toInt(), 16)
+        pageLabel.setOnClickListener { goToPageDialog() }
+        area.addView(pageLabel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).also {
+            it.leftMargin = ui.dp(12)
+            it.bottomMargin = ui.dp(12)
+        })
+
+        selBar = floatingBar()
+        selBar.addView(barBtn(Ic.COPY) { copySelection() })
+        selBar.addView(barBtn(Ic.MARKER) { markup(Kind.HIGHLIGHT) })
+        selBar.addView(barBtn(Ic.UNDERLINE) { markup(Kind.UNDERLINE) })
+        selBar.addView(barBtn(Ic.STRIKE) { markup(Kind.STRIKE) })
+        selBar.addView(barBtn(Ic.CLOSE) { pdf.clearTextSelection() })
+        area.addView(selBar, floatingParams())
+
+        annotBar = floatingBar()
+        annotBar.addView(barBtn(Ic.TRASH) { deleteSelected() })
+        annotBar.addView(barBtn(Ic.EDIT) { pdf.selected?.let { onEditText(it) } })
+        annotBar.addView(barBtn(Ic.COPY) { duplicateSelected() })
+        annotBar.addView(barBtn(Ic.CHECK) { pdf.select(null) })
+        area.addView(annotBar, floatingParams())
+        root.addView(area, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // bottom: properties + tools
+        bottom = LinearLayout(this)
+        bottom.orientation = LinearLayout.VERTICAL
+        bottom.setBackgroundColor(ui.bar)
+        bottom.elevation = ui.dpf(8f)
+
+        propsBar = LinearLayout(this)
+        propsBar.gravity = Gravity.CENTER_VERTICAL
+        propsBar.visibility = View.GONE
+        propsColors = FrameLayout(this)
+        propsBar.addView(propsColors, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
+        widthSeek = SeekBar(this)
+        propsBar.addView(widthSeek, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        widthLabel = ui.label("", 12f, ui.sub)
+        widthLabel.minWidth = ui.dp(34)
+        widthLabel.setPadding(0, 0, ui.dp(12), 0)
+        propsBar.addView(widthLabel)
+        bottom.addView(propsBar)
+
+        val tools = LinearLayout(this)
+        tools.gravity = Gravity.CENTER
+        tools.addView(ui.icon(Ic.PAGES) { showPages() }, toolLp())
+        addTool(tools, Tool.SELECT, Ic.SELECT)
+        addTool(tools, Tool.PEN, Ic.PEN)
+        addTool(tools, Tool.MARKER, Ic.MARKER)
+        shapeBtn = ui.icon(Ic.RECT)
+        shapeBtn.setOnClickListener { pickShape(shapeBtn) }
+        tools.addView(shapeBtn, toolLp())
+        toolButtons[Tool.RECT] = shapeBtn
+        addTool(tools, Tool.TEXT, Ic.TEXT)
+        addTool(tools, Tool.NOTE, Ic.NOTE)
+        addTool(tools, Tool.SIGN, Ic.SIGN)
+        addTool(tools, Tool.ERASER, Ic.ERASER)
+        val hs = android.widget.HorizontalScrollView(this)
+        hs.isHorizontalScrollBarEnabled = false
+        hs.addView(tools)
+        bottom.addView(hs, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(52)))
+        root.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        widthSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
+                if (fromUser) applyWidth(p)
+            }
+
+            override fun onStartTrackingTouch(s: SeekBar) {
+                selBefore = pdf.selected?.copy()
+            }
+
+            override fun onStopTrackingTouch(s: SeekBar) {
+                val a = pdf.selected
+                val b = selBefore
+                if (a != null && b != null) store.modified(a, b)
+                selBefore = null
+                if (a == null) Prefs.setWidth(styleKey(pdf.tool), pdf.curWidth)
+            }
+        })
+        store.onChange = { onStoreChanged() }
+        updateUndoRedo()
+    }
+
+    private fun toolLp() = LinearLayout.LayoutParams(ui.dp(48), ui.dp(48))
+
+    private fun addTool(row: LinearLayout, t: Tool, ic: Ic) {
+        val b = ui.icon(ic) { setTool(if (pdf.tool == t) Tool.VIEW else t) }
+        toolButtons[t] = b
+        row.addView(b, toolLp())
+    }
+
+    private fun floatingBar(): LinearLayout {
+        val l = LinearLayout(this)
+        l.gravity = Gravity.CENTER
+        l.background = ui.rounded(if (ui.dark) 0xFF2A2E38.toInt() else Color.WHITE, 26, 1, ui.line)
+        l.elevation = ui.dpf(8f)
+        l.setPadding(ui.dp(6), ui.dp(2), ui.dp(6), ui.dp(2))
+        l.visibility = View.GONE
+        return l
+    }
+
+    private fun floatingParams() = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).also { it.bottomMargin = ui.dp(60) }
+
+    private fun barBtn(ic: Ic, on: () -> Unit) = ui.icon(ic, ui.text, 44, on)
+
+    private fun buildHome(): ScrollView {
+        val sv = ScrollView(this)
+        sv.setBackgroundColor(ui.bg)
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(ui.dp(24), ui.dp(48), ui.dp(24), ui.dp(24))
+        col.addView(ui.label("Folio", 34f, ui.text, true))
+        val sub = ui.label("Read, mark up, sign and organise PDFs. Everything stays on your device.", 15f, ui.sub)
+        sub.setPadding(0, ui.dp(6), 0, ui.dp(24))
+        col.addView(sub)
+        col.addView(ui.button("Open a PDF", true) { pickPdf(REQ_OPEN) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val rec = Prefs.recents()
+        if (rec.isNotEmpty()) {
+            val h = ui.label("Recent", 13f, ui.sub, true)
+            h.setPadding(0, ui.dp(32), 0, ui.dp(8))
+            col.addView(h)
+            for (r in rec) {
+                val row = LinearLayout(this)
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.background = ui.ripple(ui.rounded(ui.bar, 12))
+                row.setPadding(ui.dp(16), ui.dp(4), ui.dp(4), ui.dp(4))
+                val t = ui.label(r.name, 15f, ui.text)
+                t.maxLines = 1
+                t.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(ui.icon(Ic.CLOSE, ui.sub, 40) {
+                    Prefs.removeRecent(r.uri)
+                    if (doc == null) {
+                        showHome()
+                        home.parent?.let { }
+                    }
+                })
+                row.setOnClickListener { open(Uri.parse(r.uri)) }
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                lp.bottomMargin = ui.dp(8)
+                col.addView(row, lp)
+            }
+        }
+        sv.addView(col)
+        return sv
+    }
+
+    private fun showHome() {
+        // rebuild so the recent list is current
+        val parent = home.parent as? FrameLayout
+        if (parent != null) {
+            val idx = parent.indexOfChild(home)
+            parent.removeView(home)
+            home = buildHome()
+            parent.addView(home, idx, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        home.visibility = View.VISIBLE
+        pdf.visibility = View.INVISIBLE
+        pageLabel.visibility = View.GONE
+        bottom.visibility = View.GONE
+        titleView.text = "Folio"
+        undoBtn.visibility = View.GONE
+        redoBtn.visibility = View.GONE
+        saveBtn.visibility = View.GONE
+    }
+
+    private fun showDoc(d: PdfDoc, page: Int) {
+        home.visibility = View.GONE
+        pdf.visibility = View.VISIBLE
+        pageLabel.visibility = View.VISIBLE
+        bottom.visibility = View.VISIBLE
+        undoBtn.visibility = View.VISIBLE
+        redoBtn.visibility = View.VISIBLE
+        saveBtn.visibility = View.VISIBLE
+        titleView.text = docName
+        pdf.setDocument(d, store, page)
+        pageLabel.text = "${page + 1} / ${d.pageCount}"
+        updateUndoRedo()
+        setTool(Tool.VIEW)
+    }
+
+    // ------------------------------------------------------------------ opening and closing
+
+    private fun pickPdf(req: Int) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = "application/pdf"
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, req)
+        } catch (e: ActivityNotFoundException) {
+            toast("No file picker available")
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+        val uri = data?.data
+        if (res != RESULT_OK || uri == null) {
+            if (req == REQ_COPY) pendingCopyFile = null
+            return
+        }
+        when (req) {
+            REQ_OPEN -> {
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                } catch (_: Exception) {
+                    try {
+                        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    } catch (_: Exception) {
+                    }
+                }
+                open(uri)
+            }
+            REQ_MERGE -> mergeFrom(uri, null)
+            REQ_COPY -> writeCopy(uri)
+            REQ_EXTRACT -> writeExtract(uri)
+        }
+    }
+
+    private fun queryName(uri: Uri): String? {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) return c.getString(0)
+            }
+        } catch (_: Exception) {
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    fun open(uri: Uri, password: String? = null) {
+        if (doc != null && password == null) confirmLeave { doOpen(uri, null) } else doOpen(uri, password)
+    }
+
+    private fun doOpen(uri: Uri, password: String?) {
+        val busy = busyDialog(this, ui, "Opening…")
+        Bg.io.execute {
+            var d: PdfDoc? = null
+            var err: Throwable? = null
+            try {
+                d = PdfDoc.open(applicationContext, uri, password)
+            } catch (t: Throwable) {
+                err = t
+            }
+            Bg.ui.post {
+                busy.dismiss()
+                if (isFinishing) {
+                    d?.close()
+                    return@post
+                }
+                when {
+                    err is NeedPassword -> askPassword(uri, false)
+                    err is BadPassword -> askPassword(uri, true)
+                    err != null -> {
+                        Prefs.removeRecent(uri.toString())
+                        error("Can't open this PDF", err)
+                    }
+                    d != null -> attach(d, uri)
+                }
+            }
+        }
+    }
+
+    private fun askPassword(uri: Uri, wrong: Boolean) {
+        textInputDialog(this, ui, if (wrong) "Wrong password, try again" else "Password required", "", false, "Password", true) { pw ->
+            doOpen(uri, pw)
+        }
+    }
+
+    private fun draftFile(uri: Uri): File {
+        val dir = File(filesDir, "drafts")
+        dir.mkdirs()
+        return File(dir, uri.toString().hashCode().toString() + ".json")
+    }
+
+    private fun attach(d: PdfDoc, uri: Uri) {
+        val old = doc
+        doc = d
+        if (old != null) Bg.io.execute { old.close() }
+        pagesPanel?.dismiss()
+        pagesPanel = null
+        srcUri = uri
+        docName = queryName(uri) ?: "document.pdf"
+        store.list.clear()
+        store.clearHistory()
+        store.list.addAll(d.imported)
+        structDirty = false
+        val df = draftFile(uri)
+        if (df.exists()) {
+            try {
+                store.load(df.readText())
+                toast("Restored your unsaved edits")
+            } catch (_: Exception) {
+                df.delete()
+            }
+        }
+        store.dirty = df.exists()
+        closeSearch()
+        Prefs.addRecent(uri.toString(), docName)
+        if (Prefs.keepAwake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        showDoc(d, Prefs.lastPage(uri.toString()))
+        if (d.readOnly) toast("This PDF's permissions don't allow editing. You can still read it.")
+    }
+
+    private fun confirmLeave(then: () -> Unit) {
+        if (doc == null || !isDirty()) {
+            then()
+            return
+        }
+        AlertDialog.Builder(this).setTitle("Unsaved changes").setMessage("Save your changes to $docName first?")
+            .setPositiveButton("Save") { _, _ -> saveInPlace(then) }
+            .setNegativeButton("Discard") { _, _ ->
+                srcUri?.let { draftFile(it).delete() }
+                store.dirty = false
+                structDirty = false
+                then()
+            }
+            .setNeutralButton("Cancel", null).show()
+    }
+
+    private fun closeDocument() {
+        confirmLeave {
+            val d = doc
+            doc = null
+            if (d != null) Bg.io.execute { d.close() }
+            pdf.setDocument(null, store, 0)
+            store.list.clear()
+            srcUri = null
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            showHome()
+        }
+    }
+
+    // ------------------------------------------------------------------ drafts
+
+    private fun onStoreChanged() {
+        updateUndoRedo()
+        pdf.refresh()
+        val s = pdf.selected
+        if (s != null && !store.list.contains(s)) pdf.select(null)
+        Bg.ui.removeCallbacks(draftRunnable)
+        Bg.ui.postDelayed(draftRunnable, 700)
+    }
+
+    private fun writeDraft() {
+        val uri = srcUri ?: return
+        if (structDirty) return
+        val f = draftFile(uri)
+        if (store.list.isEmpty() && !store.dirty) {
+            f.delete()
+            return
+        }
+        val json = store.toJson()
+        Bg.io.execute {
+            try {
+                f.writeText(json)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun updateUndoRedo() {
+        ui.setTint(undoBtn, if (store.canUndo) ui.text else ui.sub)
+        ui.setTint(redoBtn, if (store.canRedo) ui.text else ui.sub)
+        undoBtn.alpha = if (store.canUndo) 1f else 0.45f
+        redoBtn.alpha = if (store.canRedo) 1f else 0.45f
+    }
+
+    // ------------------------------------------------------------------ saving
+
+    private fun safeName(): String {
+        val n = docName.replace(Regex("[^A-Za-z0-9._ -]"), "_")
+        return if (n.endsWith(".pdf", true)) n else "$n.pdf"
+    }
+
+    private fun markSaved() {
+        store.dirty = false
+        structDirty = false
+        srcUri?.let { draftFile(it).delete() }
+        toast("Saved")
+    }
+
+    private fun saveInPlace(done: (() -> Unit)?) {
+        val d = doc ?: return
+        val uri = srcUri ?: return
+        if (!isDirty()) {
+            toast("No changes to save")
+            done?.invoke()
+            return
+        }
+        val busy = busyDialog(this, ui, "Saving…")
+        val list = ArrayList(store.list)
+        Bg.io.execute {
+            val tmp = File(cacheDir, "save_${System.nanoTime()}.pdf")
+            var err: Throwable? = null
+            var exported = false
+            var wrote = false
+            try {
+                d.export(list, false, null, tmp)
+                if (tmp.length() < 64) throw IOException("The saved file came out empty")
+                exported = true
+                val out = contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Cannot write to this location")
+                out.use { o -> tmp.inputStream().use { it.copyTo(o) } }
+                wrote = true
+            } catch (t: Throwable) {
+                err = t
+            }
+            Bg.ui.post {
+                busy.dismiss()
+                if (wrote) {
+                    tmp.delete()
+                    markSaved()
+                    done?.invoke()
+                } else if (exported) {
+                    pendingCopyFile = tmp
+                    copyFlatten = false
+                    copyPassword = null
+                    AlertDialog.Builder(this).setTitle("Can't write to the original file")
+                        .setMessage("${err?.message ?: "Write failed"}\n\nSave a copy somewhere else instead?")
+                        .setPositiveButton("Save a copy") { _, _ -> launchCopyPicker() }
+                        .setNegativeButton("Cancel") { _, _ -> pendingCopyFile = null }.show()
+                } else error("Couldn't save", err)
+            }
+        }
+    }
+
+    private fun copyDialog() {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0)
+        val flat = CheckBox(this)
+        flat.text = "Flatten (burn marks and form fields into the pages)"
+        flat.setTextColor(ui.text)
+        val pw = EditText(this)
+        pw.hint = "Password (optional)"
+        pw.setHintTextColor(ui.sub)
+        pw.setTextColor(ui.text)
+        pw.setSingleLine(true)
+        pw.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        box.addView(flat)
+        box.addView(pw)
+        AlertDialog.Builder(this).setTitle("Save a copy").setView(box)
+            .setPositiveButton("Choose location") { _, _ ->
+                copyFlatten = flat.isChecked
+                copyPassword = pw.text.toString().ifEmpty { null }
+                pendingCopyFile = null
+                launchCopyPicker()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun createDoc(req: Int, name: String) {
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = "application/pdf"
+        i.putExtra(Intent.EXTRA_TITLE, name)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, req)
+        } catch (e: ActivityNotFoundException) {
+            toast("No file picker available")
+        }
+    }
+
+    private fun launchCopyPicker() = createDoc(REQ_COPY, safeName().removeSuffix(".pdf") + "-edited.pdf")
+
+    private fun writeCopy(uri: Uri) {
+        val d = doc ?: return
+        val busy = busyDialog(this, ui, "Saving copy…")
+        val list = ArrayList(store.list)
+        val pre = pendingCopyFile
+        val flat = copyFlatten
+        val pw = copyPassword
+        pendingCopyFile = null
+        Bg.io.execute {
+            var err: Throwable? = null
+            val tmp = pre ?: File(cacheDir, "copy_${System.nanoTime()}.pdf")
+            try {
+                if (pre == null) d.export(list, flat, pw, tmp)
+                val out = contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Cannot write to this location")
+                out.use { o -> tmp.inputStream().use { it.copyTo(o) } }
+            } catch (t: Throwable) {
+                err = t
+            }
+            tmp.delete()
+            Bg.ui.post {
+                busy.dismiss()
+                if (err != null) error("Couldn't save the copy", err) else {
+                    toast("Copy saved")
+                    if (pre != null) markSaved()
+                }
+            }
+        }
+    }
+
+    private fun exportTemp(flatten: Boolean, folder: String, then: (File) -> Unit) {
+        val d = doc ?: return
+        val busy = busyDialog(this, ui, "Preparing…")
+        val list = ArrayList(store.list)
+        Bg.io.execute {
+            var err: Throwable? = null
+            val dir = File(cacheDir, folder)
+            dir.mkdirs()
+            val f = File(dir, safeName())
+            try {
+                d.export(list, flatten, null, f)
+            } catch (t: Throwable) {
+                err = t
+            }
+            Bg.ui.post {
+                busy.dismiss()
+                if (err != null) error("Couldn't prepare the file", err) else then(f)
+            }
+        }
+    }
+
+    private fun share() = exportTemp(false, "share") { f ->
+        val uri = Uri.parse("content://$packageName.share/" + Uri.encode(f.name))
+        val i = Intent(Intent.ACTION_SEND)
+        i.type = "application/pdf"
+        i.putExtra(Intent.EXTRA_STREAM, uri)
+        i.clipData = ClipData.newRawUri(f.name, uri)
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(i, "Share PDF"))
+    }
+
+    private fun print() = exportTemp(true, "print") { f ->
+        val pm = getSystemService(Context.PRINT_SERVICE) as PrintManager
+        pm.print(docName, object : PrintDocumentAdapter() {
+            override fun onLayout(o: PrintAttributes?, n: PrintAttributes?, c: CancellationSignal?, cb: LayoutResultCallback, e: Bundle?) {
+                if (c?.isCanceled == true) {
+                    cb.onLayoutCancelled()
+                    return
+                }
+                cb.onLayoutFinished(PrintDocumentInfo.Builder(f.name).setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN).build(), true)
+            }
+
+            override fun onWrite(pages: Array<PageRange>?, dest: ParcelFileDescriptor, c: CancellationSignal?, cb: WriteResultCallback) {
+                try {
+                    java.io.FileOutputStream(dest.fileDescriptor).use { out -> f.inputStream().use { it.copyTo(out) } }
+                    cb.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                } catch (t: Throwable) {
+                    cb.onWriteFailed(t.message)
+                }
+            }
+        }, null)
+    }
+
+    // ------------------------------------------------------------------ menu
+
+    private fun showMenu(anchor: View) {
+        val m = PopupMenu(this, anchor)
+        m.menu.add(0, 1, 0, "Open PDF…")
+        if (doc != null) {
+            m.menu.add(0, 2, 0, "Contents")
+            m.menu.add(0, 3, 0, "Go to page…")
+            m.menu.add(0, 4, 0, if (Prefs.night) "Night mode: on" else "Night mode: off")
+            m.menu.add(0, 5, 0, "Save a copy…")
+            m.menu.add(0, 6, 0, "Share")
+            m.menu.add(0, 7, 0, "Print")
+            m.menu.add(0, 9, 0, "Close document")
+        }
+        m.menu.add(0, 8, 0, if (Prefs.keepAwake) "Keep screen on: on" else "Keep screen on: off")
+        m.menu.add(0, 10, 0, "Clear saved signature")
+        m.setOnMenuItemClickListener { it ->
+            when (it.itemId) {
+                1 -> pickPdf(REQ_OPEN)
+                2 -> doc?.let { d -> showContents(d) }
+                3 -> goToPageDialog()
+                4 -> {
+                    Prefs.night = !Prefs.night
+                    pdf.night = Prefs.night
+                }
+                5 -> copyDialog()
+                6 -> share()
+                7 -> print()
+                8 -> {
+                    Prefs.keepAwake = !Prefs.keepAwake
+                    if (Prefs.keepAwake && doc != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                9 -> closeDocument()
+                10 -> {
+                    Prefs.setSignature(null)
+                    toast("Signature cleared")
+                }
+            }
+            true
+        }
+        m.show()
+    }
+
+    private fun showContents(d: PdfDoc) {
+        val busy = busyDialog(this, ui, "Reading contents…")
+        Bg.io.execute {
+            val items = try {
+                d.outline()
+            } catch (t: Throwable) {
+                emptyList()
+            }
+            Bg.ui.post {
+                busy.dismiss()
+                outlineDialog(this, ui, items) { pdf.goToPage(it) }
+            }
+        }
+    }
+
+    private fun goToPageDialog() {
+        val d = doc ?: return
+        textInputDialog(this, ui, "Go to page (1–${d.pageCount})", "", false, "Page number") { s ->
+            val n = s.trim().toIntOrNull()
+            if (n != null && n in 1..d.pageCount) pdf.goToPage(n - 1) else toast("Enter a number between 1 and ${d.pageCount}")
+        }
+    }
+
+    // ------------------------------------------------------------------ search
+
+    private fun toggleSearch() {
+        if (doc == null) return
+        if (searchBar.visibility == View.VISIBLE) {
+            closeSearch()
+            return
+        }
+        searchBar.visibility = View.VISIBLE
+        searchInput.requestFocus()
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(searchInput, 0)
+    }
+
+    private fun closeSearch() {
+        searchToken++
+        searchBar.visibility = View.GONE
+        searchCount.text = ""
+        pdf.hits = emptyList()
+        pdf.hitIndex = -1
+        pdf.refresh()
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(searchInput.windowToken, 0)
+    }
+
+    private fun runSearch() {
+        val d = doc ?: return
+        val q = searchInput.text.toString().trim()
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(searchInput.windowToken, 0)
+        if (q.isEmpty()) return
+        val token = ++searchToken
+        searchCount.text = "Searching…"
+        val startPage = pdf.currentPage
+        Bg.io.execute {
+            val hits = d.search(q) { token != searchToken }
+            Bg.ui.post {
+                if (token != searchToken) return@post
+                pdf.hits = hits
+                if (hits.isEmpty()) {
+                    pdf.hitIndex = -1
+                    searchCount.text = "No results"
+                } else {
+                    var first = hits.indexOfFirst { it.page >= startPage }
+                    if (first < 0) first = 0
+                    pdf.hitIndex = first
+                    gotoHit()
+                }
+                pdf.refresh()
+            }
+        }
+    }
+
+    private fun stepHit(delta: Int) {
+        val n = pdf.hits.size
+        if (n == 0) return
+        pdf.hitIndex = ((pdf.hitIndex + delta) % n + n) % n
+        gotoHit()
+    }
+
+    private fun gotoHit() {
+        val h = pdf.hits.getOrNull(pdf.hitIndex) ?: return
+        searchCount.text = "${pdf.hitIndex + 1}/${pdf.hits.size}"
+        val r = RectF(h.rects[0])
+        for (x in h.rects) r.union(x)
+        pdf.showRect(h.page, r)
+    }
+
+    // ------------------------------------------------------------------ tools
+
+    private fun canEdit(): Boolean {
+        val d = doc ?: return false
+        if (d.readOnly) {
+            toast("This PDF's permissions don't allow editing")
+            return false
+        }
+        return true
+    }
+
+    private fun styleKey(t: Tool) = when (t) {
+        Tool.PEN -> "pen"
+        Tool.MARKER -> "marker"
+        Tool.TEXT -> "text"
+        Tool.NOTE -> "note"
+        else -> "shape"
+    }
+
+    private fun defaultColor(t: Tool) = when (t) {
+        Tool.MARKER, Tool.NOTE -> 0xFFFFD600.toInt()
+        Tool.TEXT -> 0xFF000000.toInt()
+        else -> 0xFFE53935.toInt()
+    }
+
+    private fun defaultWidth(t: Tool) = when (t) {
+        Tool.MARKER -> 14f
+        Tool.TEXT -> 16f
+        else -> 2.5f
+    }
+
+    private fun widthRange(t: Tool) = when (t) {
+        Tool.MARKER -> Pair(6f, 36f)
+        Tool.TEXT -> Pair(8f, 60f)
+        else -> Pair(0.5f, 14f)
+    }
+
+    private fun setTool(t: Tool) {
+        if (t != Tool.VIEW && !canEdit()) return
+        pdf.tool = t
+        for ((k, b) in toolButtons) {
+            val on = k == t || (k == Tool.RECT && t in listOf(Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW))
+            ui.setTint(b, if (on) Color.WHITE else ui.text)
+            b.background = ui.ripple(if (on) ui.rounded(ui.accent, 24) else null)
+        }
+        if (t in listOf(Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW)) shapeTool = t
+        val key = styleKey(t)
+        pdf.curColor = Prefs.color(key, defaultColor(t))
+        pdf.curWidth = Prefs.width(key, defaultWidth(t))
+        when (t) {
+            Tool.PEN, Tool.MARKER, Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW, Tool.TEXT, Tool.NOTE ->
+                showProps(pdf.curColor, pdf.curWidth, t, t != Tool.NOTE)
+            else -> if (pdf.selected == null) propsBar.visibility = View.GONE
+        }
+        if (t == Tool.SIGN && Prefs.signature() == null) signatureDialog(this, ui) { toast("Tap the page to place your signature") }
+    }
+
+    private fun pickShape(v: View) {
+        val m = PopupMenu(this, v)
+        m.menu.add(0, 1, 0, "Rectangle")
+        m.menu.add(0, 2, 0, "Oval")
+        m.menu.add(0, 3, 0, "Line")
+        m.menu.add(0, 4, 0, "Arrow")
+        m.setOnMenuItemClickListener {
+            val t = when (it.itemId) {
+                1 -> Tool.RECT
+                2 -> Tool.OVAL
+                3 -> Tool.LINE
+                else -> Tool.ARROW
+            }
+            val ic = when (t) {
+                Tool.RECT -> Ic.RECT
+                Tool.OVAL -> Ic.OVAL
+                Tool.LINE -> Ic.LINE
+                else -> Ic.ARROW
+            }
+            shapeBtn.setImageDrawable(IconDrawable(ic, ui.text))
+            setTool(t)
+            true
+        }
+        m.show()
+    }
+
+    private var propsRange = Pair(0.5f, 14f)
+
+    private fun showProps(color: Int, width: Float, t: Tool?, withWidth: Boolean, a: Annot? = null) {
+        propsBar.visibility = View.VISIBLE
+        propsColors.removeAllViews()
+        propsColors.addView(colorRow(this, ui, color) { c -> applyColor(c) })
+        widthSeek.visibility = if (withWidth) View.VISIBLE else View.INVISIBLE
+        widthLabel.visibility = widthSeek.visibility
+        val range = if (a != null) (if (a.kind == Kind.TEXT) Pair(8f, 60f) else if (a.marker) Pair(6f, 36f) else Pair(0.5f, 14f)) else widthRange(t ?: Tool.PEN)
+        propsRange = range
+        widthSeek.max = 100
+        widthSeek.progress = (((width - range.first) / (range.second - range.first)) * 100).toInt().coerceIn(0, 100)
+        widthLabel.text = fmt(width)
+    }
+
+    private fun fmt(v: Float) = if (v >= 10) v.toInt().toString() else String.format("%.1f", v)
+
+    private fun applyColor(c: Int) {
+        val a = pdf.selected
+        if (a != null) {
+            val before = a.copy()
+            a.color = c
+            store.modified(a, before)
+        } else {
+            pdf.curColor = c
+            Prefs.setColor(styleKey(pdf.tool), c)
+        }
+    }
+
+    private fun applyWidth(p: Int) {
+        val w = propsRange.first + (propsRange.second - propsRange.first) * p / 100f
+        widthLabel.text = fmt(w)
+        val a = pdf.selected
+        if (a != null) {
+            if (a.kind == Kind.TEXT) {
+                a.fontSize = w
+                a.fit()
+            } else a.width = w
+            pdf.refresh()
+        } else pdf.curWidth = w
+    }
+
+    // ------------------------------------------------------------------ PdfView.Host
+
+    override fun onPage(page: Int, count: Int) {
+        pageLabel.text = "${page + 1} / $count"
+    }
+
+    override fun onTapEmpty() {
+        chrome = !chrome
+        val v = if (chrome) View.VISIBLE else View.GONE
+        topBar.visibility = v
+        bottom.visibility = v
+        if (!chrome) searchBar.visibility = View.GONE
+    }
+
+    override fun onTextSelection(sel: TextSel?) {
+        selBar.visibility = if (sel != null) View.VISIBLE else View.GONE
+    }
+
+    override fun onAnnotSelected(a: Annot?) {
+        annotBar.visibility = if (a != null) View.VISIBLE else View.GONE
+        if (a == null) {
+            if (pdf.tool == Tool.SELECT) propsBar.visibility = View.GONE
+            return
+        }
+        annotBar.getChildAt(1).visibility = if (a.kind == Kind.TEXT || a.kind == Kind.NOTE) View.VISIBLE else View.GONE
+        val hasWidth = !(a.kind == Kind.HIGHLIGHT || a.kind == Kind.UNDERLINE || a.kind == Kind.STRIKE || a.kind == Kind.NOTE)
+        showProps(a.color, if (a.kind == Kind.TEXT) a.fontSize else a.width, null, hasWidth, a)
+    }
+
+    override fun onMessage(m: String) = toast(m)
+
+    override fun onLink(l: LinkItem) {
+        if (l.page != null) {
+            pdf.goToPage(l.page)
+            return
+        }
+        val u = l.uri ?: return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
+        } catch (e: Exception) {
+            toast("Can't open this link")
+        }
+    }
+
+    override fun onPlace(tool: Tool, page: Int, x: Float, y: Float) {
+        val d = doc ?: return
+        val g = d.geoms.getOrNull(page) ?: return
+        when (tool) {
+            Tool.TEXT -> textInputDialog(this, ui, "Text", "", true) { s ->
+                if (s.isBlank()) return@textInputDialog
+                val a = Annot(page, Kind.TEXT)
+                a.color = pdf.curColor
+                a.fontSize = pdf.curWidth
+                a.text = s
+                val w = min(220f, g.dispW - 8f).coerceAtLeast(60f)
+                val left = x.coerceIn(2f, max(2f, g.dispW - w - 2f))
+                a.rects.add(RectF(left, y, left + w, y))
+                a.fit()
+                val bottomEdge = a.rects[0].bottom
+                if (bottomEdge > g.dispH) a.move(0f, g.dispH - bottomEdge)
+                store.add(a)
+                setTool(Tool.SELECT)
+                pdf.select(a)
+            }
+            Tool.NOTE -> textInputDialog(this, ui, "Note", "", true) { s ->
+                val a = Annot(page, Kind.NOTE)
+                a.color = pdf.curColor
+                a.text = s
+                val left = x.coerceIn(0f, g.dispW - 20f)
+                val top = y.coerceIn(0f, g.dispH - 20f)
+                a.rects.add(RectF(left, top, left + 20f, top + 20f))
+                store.add(a)
+            }
+            Tool.SIGN -> {
+                val sig = Prefs.signature()
+                if (sig == null) {
+                    signatureDialog(this, ui) { toast("Tap the page to place your signature") }
+                    return
+                }
+                val w = min(150f, g.dispW - 8f)
+                var maxY = 0f
+                for (s in sig) for (p in s) maxY = max(maxY, p.y)
+                val h = maxY * w
+                val a = Annot(page, Kind.INK)
+                a.color = 0xFF1A237E.toInt()
+                a.width = 2f
+                val ox = (x - w / 2).coerceIn(0f, max(0f, g.dispW - w))
+                val oy = (y - h / 2).coerceIn(0f, max(0f, g.dispH - h))
+                for (s in sig) a.strokes.add(ArrayList(s.map { PointF(ox + it.x * w, oy + it.y * w) }))
+                store.add(a)
+                setTool(Tool.SELECT)
+                pdf.select(a)
+            }
+            else -> {}
+        }
+    }
+
+    override fun onEditText(a: Annot) {
+        if (!canEdit()) return
+        val title = if (a.kind == Kind.NOTE) "Note" else "Text"
+        textInputDialog(this, ui, title, a.text, true) { s ->
+            if (a.kind == Kind.TEXT && s.isBlank()) {
+                store.remove(a)
+                return@textInputDialog
+            }
+            val before = a.copy()
+            a.text = s
+            if (a.kind == Kind.TEXT) a.fit()
+            store.modified(a, before)
+        }
+    }
+
+    override fun onForm(w: FormWidget) {
+        if (!canEdit()) return
+        val f = w.field
+        when (f) {
+            is PDTextField -> textInputDialog(this, ui, f.partialName ?: "Field", f.valueAsString ?: "", f.isMultiline) { s ->
+                formEdit { f.setValue(s) }
+            }
+            is PDCheckBox -> formEdit { if (f.isChecked) f.unCheck() else f.check() }
+            is PDRadioButton -> {
+                val vals = f.onValues.toList()
+                if (vals.isEmpty()) return
+                AlertDialog.Builder(this).setTitle(f.partialName ?: "Choose")
+                    .setItems(vals.toTypedArray()) { _, i -> formEdit { f.setValue(vals[i]) } }.show()
+            }
+            is PDChoice -> {
+                val disp = f.optionsDisplayValues
+                val exp = f.optionsExportValues
+                if (disp.isEmpty()) return
+                AlertDialog.Builder(this).setTitle(f.partialName ?: "Choose")
+                    .setItems(disp.toTypedArray()) { _, i -> formEdit { f.setValue(if (i < exp.size) exp[i] else disp[i]) } }.show()
+            }
+            else -> toast("This field type can't be edited here")
+        }
+    }
+
+    private fun formEdit(block: () -> Unit) {
+        val d = doc ?: return
+        val busy = busyDialog(this, ui, "Updating…")
+        Bg.io.execute {
+            var err: Throwable? = null
+            try {
+                d.editForm(block)
+            } catch (t: Throwable) {
+                err = t
+            }
+            Bg.ui.post {
+                busy.dismiss()
+                if (err != null) error("Couldn't update the field", err) else {
+                    structDirty = true
+                    pdf.clearCaches()
+                    pdf.refresh()
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ text selection and annotation actions
+
+    private fun copySelection() {
+        val s = pdf.textSel ?: return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("PDF text", s.text()))
+        toast("Copied")
+        pdf.clearTextSelection()
+    }
+
+    private fun markup(kind: Kind) {
+        val s = pdf.textSel ?: return
+        if (!canEdit()) return
+        val a = Annot(s.page, kind)
+        a.color = if (kind == Kind.HIGHLIGHT) Prefs.color("hl", 0xFFFFD600.toInt()) else 0xFFE53935.toInt()
+        for (r in s.lineRects()) a.rects.add(RectF(r))
+        store.add(a)
+        pdf.clearTextSelection()
+    }
+
+    private fun deleteSelected() {
+        val a = pdf.selected ?: return
+        pdf.select(null)
+        store.remove(a)
+    }
+
+    private fun duplicateSelected() {
+        val a = pdf.selected ?: return
+        val c = a.copy()
+        c.id = java.util.UUID.randomUUID().toString()
+        c.move(14f, 14f)
+        store.add(c)
+        pdf.select(c)
+    }
+
+    // ------------------------------------------------------------------ pages
+
+    private fun showPages() {
+        val d = doc ?: return
+        val p = PagesPanel(this, ui, d, this)
+        pagesPanel = p
+        p.show()
+    }
+
+    private fun pageOp(label: String, structural: Boolean, work: (PdfDoc) -> Unit, after: () -> Unit) {
+        if (!canEdit()) return
+        val d = doc ?: return
+        val busy = busyDialog(this, ui, label)
+        Bg.io.execute {
+            var err: Throwable? = null
+            try {
+                work(d)
+            } catch (t: Throwable) {
+                err = t
+            }
+            Bg.ui.post {
+                busy.dismiss()
+                if (err is NeedPassword || err is BadPassword) {
+                    toast("Password required")
+                } else if (err != null) error("Couldn't complete that", err) else {
+                    structDirty = true
+                    srcUri?.let { draftFile(it).delete() }
+                    after()
+                    pdf.clearCaches()
+                    if (structural) pdf.structureChanged() else pdf.refresh()
+                }
+            }
+        }
+    }
+
+    override fun goTo(p: Int) = pdf.goToPage(p)
+
+    override fun rotate(pages: List<Int>) {
+        val d = doc ?: return
+        val old = pages.map { d.geoms[it] }
+        pageOp("Rotating…", true, { it.rotatePages(pages, 90) }) {
+            for ((k, p) in pages.withIndex()) store.pageRotated(p, 90, old[k].dispW, old[k].dispH)
+            pagesPanel?.reload(pages)
+        }
+    }
+
+    override fun delete(pages: List<Int>) {
+        val d = doc ?: return
+        if (pages.size >= d.pageCount) {
+            toast("A document needs at least one page")
+            return
+        }
+        AlertDialog.Builder(this).setTitle("Delete ${pages.size} page${if (pages.size > 1) "s" else ""}?")
+            .setMessage("Marks on those pages are removed too. You can undo this only by closing without saving.")
+            .setPositiveButton("Delete") { _, _ ->
+                pageOp("Deleting…", true, { it.deletePages(pages) }) {
+                    for (p in pages.sortedDescending()) store.pageDeleted(p)
+                    pagesPanel?.reload()
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    override fun move(from: Int, to: Int) {
+        pageOp("Moving…", true, { it.movePage(from, to) }) {
+            store.pageMoved(from, to)
+            pagesPanel?.reload(listOf(to))
+        }
+    }
+
+    override fun insertBlank(at: Int) {
+        pageOp("Adding page…", true, { it.insertBlank(at) }) {
+            store.pageInserted(at)
+            pagesPanel?.reload(listOf(at))
+        }
+    }
+
+    override fun merge() {
+        if (!canEdit()) return
+        pickPdf(REQ_MERGE)
+    }
+
+    private fun mergeFrom(uri: Uri, password: String?) {
+        var added = 0
+        pageOp("Adding pages…", true, { added = it.append(uri, password) }) {
+            toast("Added $added pages at the end")
+            pagesPanel?.reload()
+        }
+    }
+
+    override fun extract(pages: List<Int>) {
+        pendingExtract = pages
+        createDoc(REQ_EXTRACT, safeName().removeSuffix(".pdf") + "-pages.pdf")
+    }
+
+    private fun writeExtract(uri: Uri) {
+        val d = doc ?: return
+        val pages = pendingExtract
+        val busy = busyDialog(this, ui, "Extracting…")
+        Bg.io.execute {
+            var err: Throwable? = null
+            val tmp = File(cacheDir, "extract_${System.nanoTime()}.pdf")
+            try {
+                d.extract(pages, tmp)
+                val out = contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Cannot write to this location")
+                out.use { o -> tmp.inputStream().use { it.copyTo(o) } }
+            } catch (t: Throwable) {
+                err = t
+            }
+            tmp.delete()
+            Bg.ui.post {
+                busy.dismiss()
+                if (err != null) error("Couldn't extract", err) else toast("Saved ${pages.size} page${if (pages.size > 1) "s" else ""}")
+            }
+        }
+    }
+}

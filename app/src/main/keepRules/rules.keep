@@ -1,0 +1,9 @@
+# Used only when folio.minify=true.
+-dontobfuscate
+-keepattributes SourceFile,LineNumberTable,*Annotation*
+-keep class com.forai.folio.** { *; }
+-keep class com.tom_roush.** { *; }
+-dontwarn com.gemalto.jp2.**
+-dontwarn org.bouncycastle.**
+-dontwarn javax.**
+-dontwarn java.awt.**

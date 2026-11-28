@@ -1,0 +1,28 @@
+# Folio
+
+A PDF reader and editor for Android. Everything happens on the device; the app has no internet permission.
+
+## Build
+
+Android Studio: open this folder and run. GitHub Actions: push to `main`; `.github/workflows/build.yml` builds a signed release APK and publishes it as a release (`Folio-v<run>.apk`). Same layout as the CodePad project, so the same Termux push flow works.
+
+## What it does
+
+- Smooth continuous reading: tiled rendering, pinch / double-tap zoom, fling, fast scroller, night mode, remembers your page.
+- Text selection (long-press, drag), copy, search with highlighted results, contents (outline), tappable links.
+- Marks: pen, highlighter, highlight / underline / strike-through of selected text, rectangle, oval, line, arrow, text box, sticky note, signature, eraser.
+- Select tool: move, resize, recolor, duplicate, delete; unlimited undo / redo.
+- Marks are saved as real PDF annotations (with appearance streams), so other PDF apps show them. Reopening a file saved by Folio makes the marks editable again.
+- Form filling (text, checkbox, radio, dropdown / list).
+- Pages: thumbnails, rotate, delete, reorder, insert blank, add pages from another PDF, extract pages to a new file.
+- Save, save a copy, flatten, password-protect (AES-256), share, print.
+- Password-protected PDFs open with a password prompt; PDFs whose permissions forbid editing are read-only.
+
+## Layout
+
+- `PdfDoc.kt` document engine (PdfRenderer for drawing, PDFBox for structure, text, forms, saving)
+- `PdfView.kt` the reading surface and all touch tools
+- `Annot.kt` annotation model, undo / redo
+- `AnnotPdf.kt` writing and reading annotations in the PDF file
+- `MainActivity.kt` screens, tools, saving; `Panels.kt` dialogs; `Ui.kt` icons and styling
+- `app/folio.keystore` signing key, committed so every build installs over the last

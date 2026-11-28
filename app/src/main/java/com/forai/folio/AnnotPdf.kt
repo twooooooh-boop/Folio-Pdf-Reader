@@ -9,6 +9,10 @@ import com.tom_roush.pdfbox.cos.COSBase
 import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSFloat
 import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSStream
+import com.tom_roush.pdfbox.pdmodel.common.PDStream
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import android.graphics.BitmapFactory
 import com.tom_roush.pdfbox.cos.COSNumber
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -128,6 +132,57 @@ object AnnotPdf {
         }
     }
 
+    private fun pdFont(family: Int, bold: Boolean, italic: Boolean): PDType1Font = when (family) {
+        1 -> if (bold && italic) PDType1Font.TIMES_BOLD_ITALIC else if (bold) PDType1Font.TIMES_BOLD else if (italic) PDType1Font.TIMES_ITALIC else PDType1Font.TIMES_ROMAN
+        2 -> if (bold && italic) PDType1Font.COURIER_BOLD_OBLIQUE else if (bold) PDType1Font.COURIER_BOLD else if (italic) PDType1Font.COURIER_OBLIQUE else PDType1Font.COURIER
+        else -> if (bold && italic) PDType1Font.HELVETICA_BOLD_OBLIQUE else if (bold) PDType1Font.HELVETICA_BOLD else if (italic) PDType1Font.HELVETICA_OBLIQUE else PDType1Font.HELVETICA
+    }
+
+    private fun applyDash(cs: PDPageContentStream, a: Annot) {
+        val w = max(a.width, 1f)
+        when (a.dash) {
+            1 -> cs.setLineDashPattern(floatArrayOf(w * 4f, w * 3f), 0f)
+            2 -> {
+                cs.setLineCapStyle(1)
+                cs.setLineDashPattern(floatArrayOf(0f, w * 2.2f), 0f)
+            }
+            else -> {}
+        }
+    }
+
+    private fun roundedRect(cs: PDPageContentStream, r: RectF, radius: Float) {
+        val rad = min(radius, min(r.width(), r.height()) / 2)
+        if (rad <= 0.1f) {
+            cs.addRect(r.left, r.top, r.width(), r.height())
+            return
+        }
+        val k = 0.5523f * rad
+        cs.moveTo(r.left + rad, r.top)
+        cs.lineTo(r.right - rad, r.top)
+        cs.curveTo(r.right - rad + k, r.top, r.right, r.top + rad - k, r.right, r.top + rad)
+        cs.lineTo(r.right, r.bottom - rad)
+        cs.curveTo(r.right, r.bottom - rad + k, r.right - rad + k, r.bottom, r.right - rad, r.bottom)
+        cs.lineTo(r.left + rad, r.bottom)
+        cs.curveTo(r.left + rad - k, r.bottom, r.left, r.bottom - rad + k, r.left, r.bottom - rad)
+        cs.lineTo(r.left, r.top + rad)
+        cs.curveTo(r.left, r.top + rad - k, r.left + rad - k, r.top, r.left + rad, r.top)
+        cs.closePath()
+    }
+
+    private fun ellipse(cs: PDPageContentStream, gr: RectF) {
+        val k = 0.5523f
+        val cx = gr.centerX()
+        val cy = gr.centerY()
+        val rx = gr.width() / 2
+        val ry = gr.height() / 2
+        cs.moveTo(cx + rx, cy)
+        cs.curveTo(cx + rx, cy + k * ry, cx + k * rx, cy + ry, cx, cy + ry)
+        cs.curveTo(cx - k * rx, cy + ry, cx - rx, cy + k * ry, cx - rx, cy)
+        cs.curveTo(cx - rx, cy - k * ry, cx - k * rx, cy - ry, cx, cy - ry)
+        cs.curveTo(cx + k * rx, cy - ry, cx + rx, cy - k * ry, cx + rx, cy)
+        cs.closePath()
+    }
+
     private fun ap(pdd: PDDocument, bbox: PDRectangle, draw: (PDPageContentStream, PDResources) -> Unit): PDAppearanceDictionary {
         val st = PDAppearanceStream(pdd)
         st.bBox = bbox
@@ -165,6 +220,17 @@ object AnnotPdf {
         d.setFloat("FolioW", a.width)
         d.setFloat("FolioFont", a.fontSize)
         if (a.marker) d.setBoolean("FolioMarker", true)
+        d.setInt("FolioFill", a.fill)
+        d.setFloat("FolioFillA", a.fillAlpha)
+        d.setInt("FolioDash", a.dash)
+        d.setFloat("FolioRadius", a.radius)
+        d.setInt("FolioEnds", a.ends)
+        d.setInt("FolioFamily", a.family)
+        d.setBoolean("FolioBold", a.bold)
+        d.setBoolean("FolioItalic", a.italic)
+        d.setInt("FolioAlign", a.align)
+        d.setFloat("FolioBorder", a.border)
+        d.setInt("FolioBorderColor", a.borderColor)
         if (a.text.isNotEmpty()) d.setString("Contents", a.text)
         val bs = COSDictionary()
         bs.setFloat("W", a.width)
@@ -265,28 +331,23 @@ object AnnotPdf {
             }
             Kind.RECT, Kind.OVAL -> {
                 val d = base(if (a.kind == Kind.RECT) "Square" else "Circle", a, ur)
+                if (a.fill != 0) d.setItem("IC", arr(Color.red(a.fill) / 255f, Color.green(a.fill) / 255f, Color.blue(a.fill) / 255f))
                 val gr = g.userRect(a.rects[0])
                 d.setItem("AP", ap(pdd, box) { cs, _ ->
-                    if (a.alpha < 1f) cs.setGraphicsStateParameters(gstate(a.alpha, false))
+                    val gs = PDExtendedGraphicsState()
+                    gs.setStrokingAlphaConstant(a.alpha)
+                    gs.setNonStrokingAlphaConstant(a.fillAlpha)
+                    cs.setGraphicsStateParameters(gs)
+                    val (fr, fg, fb) = rgb(a.fill)
+                    cs.setNonStrokingColor(fr, fg, fb)
                     cs.setStrokingColor(cr, cg, cb)
                     cs.setLineWidth(a.width)
                     cs.setLineJoinStyle(0)
-                    if (a.kind == Kind.RECT) {
-                        cs.addRect(gr.left, gr.top, gr.width(), gr.height())
-                    } else {
-                        val k = 0.5523f
-                        val cx = gr.centerX()
-                        val cy = gr.centerY()
-                        val rx = gr.width() / 2
-                        val ry = gr.height() / 2
-                        cs.moveTo(cx + rx, cy)
-                        cs.curveTo(cx + rx, cy + k * ry, cx + k * rx, cy + ry, cx, cy + ry)
-                        cs.curveTo(cx - k * rx, cy + ry, cx - rx, cy + k * ry, cx - rx, cy)
-                        cs.curveTo(cx - rx, cy - k * ry, cx - k * rx, cy - ry, cx, cy - ry)
-                        cs.curveTo(cx + k * rx, cy - ry, cx + rx, cy - k * ry, cx + rx, cy)
-                        cs.closePath()
-                    }
-                    cs.stroke()
+                    applyDash(cs, a)
+                    if (a.kind == Kind.RECT) roundedRect(cs, gr, a.radius) else ellipse(cs, gr)
+                    val doFill = a.fill != 0
+                    val doStroke = a.width > 0f
+                    if (doFill && doStroke) cs.fillAndStroke() else if (doFill) cs.fill() else if (doStroke) cs.stroke()
                 })
                 return d
             }
@@ -302,13 +363,23 @@ object AnnotPdf {
                     cs.setStrokingColor(cr, cg, cb)
                     cs.setLineWidth(a.width)
                     cs.setLineCapStyle(1)
+                    applyDash(cs, a)
                     cs.moveTo(p1.x, p1.y)
                     cs.lineTo(p2.x, p2.y)
                     cs.stroke()
-                    if (a.kind == Kind.ARROW) {
-                        val (h1, h2) = Annot.arrowHead(PointF(p1.x, p1.y), PointF(p2.x, p2.y))
+                    cs.setLineDashPattern(floatArrayOf(), 0f)
+                    val len = Annot.headLength(a.width)
+                    if (a.ends >= 1) {
+                        val (h1, h2) = Annot.arrowHead(PointF(p1.x, p1.y), PointF(p2.x, p2.y), len)
                         cs.moveTo(h1.x, h1.y)
                         cs.lineTo(p2.x, p2.y)
+                        cs.lineTo(h2.x, h2.y)
+                        cs.stroke()
+                    }
+                    if (a.ends >= 2) {
+                        val (h1, h2) = Annot.arrowHead(PointF(p2.x, p2.y), PointF(p1.x, p1.y), len)
+                        cs.moveTo(h1.x, h1.y)
+                        cs.lineTo(p1.x, p1.y)
                         cs.lineTo(h2.x, h2.y)
                         cs.stroke()
                     }
@@ -325,20 +396,46 @@ object AnnotPdf {
                 val ey = g.toUser(0f, -1f)
                 val dx = PointF(ex.x - o.x, ex.y - o.y)
                 val dy = PointF(ey.x - o.x, ey.y - o.y)
+                val font = pdFont(a.family, a.bold, a.italic)
                 var plain = true
                 try {
-                    for (l in lines) if (l.first.isNotEmpty()) PDType1Font.HELVETICA.getStringWidth(l.first)
+                    for (l in lines) if (l.first.isNotEmpty()) font.getStringWidth(l.first)
                 } catch (e: Exception) {
                     plain = false
                 }
+                val inner = r.width() - 2 * Annot.PAD
                 d.setItem("AP", ap(pdd, box) { cs, res ->
+                    val gr = g.userRect(r)
+                    if (a.fill != 0) {
+                        val gs = PDExtendedGraphicsState()
+                        gs.setNonStrokingAlphaConstant(a.fillAlpha)
+                        cs.setGraphicsStateParameters(gs)
+                        val (fr, fg, fb) = rgb(a.fill)
+                        cs.setNonStrokingColor(fr, fg, fb)
+                        roundedRect(cs, gr, a.radius)
+                        cs.fill()
+                    }
+                    if (a.border > 0f) {
+                        val (br, bgc, bb) = rgb(a.borderColor)
+                        cs.setStrokingColor(br, bgc, bb)
+                        cs.setLineWidth(a.border)
+                        val h = a.border / 2
+                        roundedRect(cs, RectF(gr.left + h, gr.top + h, gr.right - h, gr.bottom - h), a.radius)
+                        cs.stroke()
+                    }
                     if (plain) {
                         cs.beginText()
-                        cs.setFont(PDType1Font.HELVETICA, a.fontSize)
+                        cs.setFont(font, a.fontSize)
                         cs.setNonStrokingColor(cr, cg, cb)
                         for ((line, bl) in lines) {
                             if (line.isEmpty()) continue
-                            val pt = g.toUser(r.left + 2f, r.top + bl)
+                            val w = font.getStringWidth(line) / 1000f * a.fontSize
+                            val off = when (a.align) {
+                                1 -> (inner - w) / 2
+                                2 -> inner - w
+                                else -> 0f
+                            }
+                            val pt = g.toUser(r.left + Annot.PAD + max(off, 0f), r.top + bl)
                             cs.setTextMatrix(PdfMatrix(dx.x, dx.y, dy.x, dy.y, pt.x, pt.y))
                             cs.showText(line)
                         }
@@ -350,12 +447,34 @@ object AnnotPdf {
                         val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
                         val cv = Canvas(bmp)
                         cv.scale(scale, scale)
-                        cv.translate(2f, 2f)
+                        cv.translate(Annot.PAD, Annot.PAD)
                         a.layout().draw(cv)
                         val img = LosslessFactory.createFromImage(pdd, bmp)
                         val bl = g.toUser(r.left, r.bottom)
                         cs.drawImage(img, PdfMatrix(dx.x * r.width(), dx.y * r.width(), dy.x * r.height(), dy.y * r.height(), bl.x, bl.y))
                     }
+                })
+                return d
+            }
+            Kind.IMAGE -> {
+                val bytes = a.image ?: return null
+                val r = a.rects[0]
+                val d = base("Stamp", a, ur)
+                d.setItem("FolioData", PDStream(pdd, bytes.inputStream()))
+                val isJpeg = bytes.size > 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
+                val img = if (isJpeg) JPEGFactory.createFromByteArray(pdd, bytes) else {
+                    val bm = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+                    LosslessFactory.createFromImage(pdd, bm)
+                }
+                val o = g.toUser(0f, 0f)
+                val ex = g.toUser(1f, 0f)
+                val ey = g.toUser(0f, -1f)
+                val dx = PointF(ex.x - o.x, ex.y - o.y)
+                val dy = PointF(ey.x - o.x, ey.y - o.y)
+                val bl = g.toUser(r.left, r.bottom)
+                d.setItem("AP", ap(pdd, box) { cs, _ ->
+                    if (a.alpha < 1f) cs.setGraphicsStateParameters(gstate(a.alpha, false))
+                    cs.drawImage(img, PdfMatrix(dx.x * r.width(), dx.y * r.width(), dy.x * r.height(), dy.y * r.height(), bl.x, bl.y))
                 })
                 return d
             }
@@ -427,6 +546,17 @@ object AnnotPdf {
         a.width = d.getFloat("FolioW", 2f)
         a.fontSize = d.getFloat("FolioFont", 14f)
         a.marker = d.getBoolean("FolioMarker", false)
+        a.fill = d.getInt("FolioFill", 0)
+        a.fillAlpha = d.getFloat("FolioFillA", 1f)
+        a.dash = d.getInt("FolioDash", 0)
+        a.radius = d.getFloat("FolioRadius", 0f)
+        a.ends = d.getInt("FolioEnds", a.ends)
+        a.family = d.getInt("FolioFamily", 0)
+        a.bold = d.getBoolean("FolioBold", false)
+        a.italic = d.getBoolean("FolioItalic", false)
+        a.align = d.getInt("FolioAlign", 0)
+        a.border = d.getFloat("FolioBorder", 0f)
+        a.borderColor = d.getInt("FolioBorderColor", Color.BLACK)
         a.text = d.getString("Contents") ?: ""
         val rect = nums(d.getDictionaryObject("Rect"))
         when (kind) {
@@ -453,13 +583,17 @@ object AnnotPdf {
                     j += 8
                 }
             }
-            Kind.RECT, Kind.OVAL, Kind.TEXT, Kind.NOTE -> {
+            Kind.RECT, Kind.OVAL, Kind.TEXT, Kind.NOTE, Kind.IMAGE -> {
                 if (rect.size < 4) return null
                 val r = g.dispRect(rect[0], rect[1], rect[2], rect[3])
                 // Remove the padding added when writing (1pt, plus half the stroke for shapes).
                 val inset = if (kind == Kind.RECT || kind == Kind.OVAL) 1f + a.width / 2 else 1f
                 r.inset(inset, inset)
                 a.rects.add(r)
+                if (kind == Kind.IMAGE) {
+                    val st = d.getDictionaryObject("FolioData") as? COSStream ?: return null
+                    a.image = st.createInputStream().use { it.readBytes() }
+                }
                 if (kind == Kind.TEXT) a.fit()
             }
             Kind.LINE, Kind.ARROW -> {

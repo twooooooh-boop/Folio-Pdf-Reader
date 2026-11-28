@@ -26,6 +26,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.Toast
 import android.widget.TextView
 import java.util.TreeSet
 import kotlin.math.max
@@ -39,7 +41,7 @@ fun applyInsets(v: View, extraTop: Int = 0, extraBottom: Int = 0) {
         val l: Int
         val r: Int
         if (Build.VERSION.SDK_INT >= 30) {
-            val i = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val i = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
             t = i.top; b = i.bottom; l = i.left; r = i.right
         } else {
             @Suppress("DEPRECATION")
@@ -111,24 +113,34 @@ val PALETTE = intArrayOf(
     0xFF1E88E5.toInt(), 0xFF3949AB.toInt(), 0xFF8E24AA.toInt(), 0xFF6D4C41.toInt(), 0xFFFFFFFF.toInt()
 )
 
-fun colorRow(ctx: Context, ui: Ui, selected: Int, onPick: (Int) -> Unit): HorizontalScrollView {
+fun colorRow(ctx: Context, ui: Ui, selected: Int, allowNone: Boolean = false, onPick: (Int) -> Unit): HorizontalScrollView {
     val sv = HorizontalScrollView(ctx)
     sv.isHorizontalScrollBarEnabled = false
     val row = LinearLayout(ctx)
     row.orientation = LinearLayout.HORIZONTAL
+    row.gravity = Gravity.CENTER_VERTICAL
     row.setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4))
+    val colors = ArrayList<Int>()
+    if (allowNone) colors.add(0)
+    for (c in PALETTE) colors.add(c)
     val views = ArrayList<View>()
     fun style(v: View, c: Int, on: Boolean) {
-        v.background = ui.rounded(c, 16, if (on) 3 else 1, if (on) ui.accent else ui.line)
+        v.background = if (c == 0) ui.rounded(ui.chip, 16, if (on) 3 else 1, if (on) ui.accent else ui.line)
+        else ui.rounded(c, 16, if (on) 3 else 1, if (on) ui.accent else ui.line)
     }
-    for (c in PALETTE) {
-        val v = View(ctx)
+    for (c in colors) {
+        val v: View
+        if (c == 0) {
+            val t = ui.label("∅", 14f, ui.sub, true)
+            t.gravity = Gravity.CENTER
+            v = t
+        } else v = View(ctx)
         val lp = LinearLayout.LayoutParams(ui.dp(32), ui.dp(32))
         lp.setMargins(ui.dp(4), 0, ui.dp(4), 0)
         v.layoutParams = lp
         style(v, c, c == selected)
         v.setOnClickListener {
-            for ((i, o) in views.withIndex()) style(o, PALETTE[i], PALETTE[i] == c)
+            for ((i, o) in views.withIndex()) style(o, colors[i], colors[i] == c)
             onPick(c)
         }
         views.add(v)
@@ -136,6 +148,276 @@ fun colorRow(ctx: Context, ui: Ui, selected: Int, onPick: (Int) -> Unit): Horizo
     }
     sv.addView(row)
     return sv
+}
+
+fun sliderRow(ctx: Context, ui: Ui, label: String, min: Float, max: Float, value: Float, unit: String = "", onChange: (Float) -> Unit): LinearLayout {
+    val row = LinearLayout(ctx)
+    row.gravity = Gravity.CENTER_VERTICAL
+    row.setPadding(ui.dp(8), 0, ui.dp(8), 0)
+    val l = ui.label(label, 13f, ui.sub)
+    row.addView(l, LinearLayout.LayoutParams(ui.dp(92), ViewGroup.LayoutParams.WRAP_CONTENT))
+    val sb = android.widget.SeekBar(ctx)
+    sb.max = 100
+    sb.progress = (((value - min) / (max - min)) * 100).toInt().coerceIn(0, 100)
+    val v = ui.label("", 13f, ui.text)
+    fun fmt(x: Float) = (if (x >= 10f || unit == "%") x.toInt().toString() else String.format("%.1f", x)) + unit
+    v.text = fmt(value)
+    v.gravity = Gravity.END
+    sb.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+        override fun onProgressChanged(s: android.widget.SeekBar, p: Int, user: Boolean) {
+            val x = min + (max - min) * p / 100f
+            v.text = fmt(x)
+            if (user) onChange(x)
+        }
+
+        override fun onStartTrackingTouch(s: android.widget.SeekBar) {}
+        override fun onStopTrackingTouch(s: android.widget.SeekBar) {}
+    })
+    row.addView(sb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    row.addView(v, LinearLayout.LayoutParams(ui.dp(48), ViewGroup.LayoutParams.WRAP_CONTENT))
+    return row
+}
+
+/** A row of mutually exclusive text chips. */
+fun chipRow(ctx: Context, ui: Ui, options: List<String>, selected: Int, onPick: (Int) -> Unit): LinearLayout {
+    val row = LinearLayout(ctx)
+    row.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
+    val views = ArrayList<TextView>()
+    fun paint(t: TextView, on: Boolean) {
+        t.setTextColor(if (on) Color.WHITE else ui.text)
+        t.background = ui.rounded(if (on) ui.accent else ui.chip, 18)
+    }
+    for ((i, o) in options.withIndex()) {
+        val t = ui.label(o, 13f, ui.text, true)
+        t.gravity = Gravity.CENTER
+        t.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8))
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp.setMargins(ui.dp(3), 0, ui.dp(3), 0)
+        paint(t, i == selected)
+        t.setOnClickListener {
+            for ((k, v) in views.withIndex()) paint(v, k == i)
+            onPick(i)
+        }
+        views.add(t)
+        row.addView(t, lp)
+    }
+    return row
+}
+
+fun toggleChip(ctx: Context, ui: Ui, label: String, on: Boolean, bold: Boolean, italic: Boolean, onChange: (Boolean) -> Unit): TextView {
+    var state = on
+    val t = ui.label(label, 15f, ui.text, false)
+    t.setTypeface(null, (if (bold) android.graphics.Typeface.BOLD else 0) or (if (italic) android.graphics.Typeface.ITALIC else 0))
+    t.gravity = Gravity.CENTER
+    fun paint() {
+        t.setTextColor(if (state) Color.WHITE else ui.text)
+        t.background = ui.rounded(if (state) ui.accent else ui.chip, 18)
+    }
+    paint()
+    t.setOnClickListener {
+        state = !state
+        paint()
+        onChange(state)
+    }
+    return t
+}
+
+fun sectionLabel(ctx: Context, ui: Ui, t: String): TextView {
+    val v = ui.label(t, 12f, ui.sub, true)
+    v.setPadding(ui.dp(12), ui.dp(14), ui.dp(12), ui.dp(2))
+    return v
+}
+
+// ------------------------------------------------------------------ style editor for shapes, lines, pen, markup
+
+fun styleDialog(ctx: Context, ui: Ui, a: Annot, live: () -> Unit, onClosed: () -> Unit) {
+    val col = LinearLayout(ctx)
+    col.orientation = LinearLayout.VERTICAL
+    col.setPadding(0, 0, 0, ui.dp(8))
+    fun section(t: String) = col.addView(sectionLabel(ctx, ui, t))
+
+    val markup = a.kind == Kind.HIGHLIGHT || a.kind == Kind.UNDERLINE || a.kind == Kind.STRIKE || a.kind == Kind.NOTE
+    if (a.kind != Kind.IMAGE) {
+        section(if (markup) "Colour" else "Line colour")
+        col.addView(colorRow(ctx, ui, a.color) { a.color = it; live() })
+    }
+    if (a.kind == Kind.INK || a.isShape) {
+        val lo = if (a.marker) 4f else 0.5f
+        val hi = if (a.marker) 40f else 30f
+        col.addView(sliderRow(ctx, ui, "Thickness", if (a.kind == Kind.RECT || a.kind == Kind.OVAL) 0f else lo, hi, a.width, " pt") { a.width = it; live() })
+    }
+    if (a.kind == Kind.RECT || a.kind == Kind.OVAL) {
+        section("Fill")
+        col.addView(colorRow(ctx, ui, a.fill, true) {
+            a.fill = it
+            if (it != 0 && a.fillAlpha < 0.05f) a.fillAlpha = 1f
+            live()
+        })
+        col.addView(sliderRow(ctx, ui, "Fill opacity", 5f, 100f, a.fillAlpha * 100f, "%") { a.fillAlpha = it / 100f; live() })
+    }
+    if (a.kind == Kind.RECT) {
+        col.addView(sliderRow(ctx, ui, "Corners", 0f, 40f, a.radius, " pt") { a.radius = it; live() })
+    }
+    if (a.isShape) {
+        section("Line style")
+        col.addView(chipRow(ctx, ui, listOf("Solid", "Dashed", "Dotted"), a.dash) { a.dash = it; live() })
+    }
+    if (a.kind == Kind.LINE || a.kind == Kind.ARROW) {
+        section("Arrowheads")
+        col.addView(chipRow(ctx, ui, listOf("None", "End", "Both"), a.ends) { a.ends = it; live() })
+    }
+    if (a.kind == Kind.INK || a.isShape || a.kind == Kind.IMAGE) {
+        section("Opacity")
+        col.addView(sliderRow(ctx, ui, "Opacity", 10f, 100f, a.alpha * 100f, "%") { a.alpha = it / 100f; live() })
+    }
+    val sv = ScrollView(ctx)
+    sv.addView(col)
+    val d = AlertDialog.Builder(ctx).setTitle("Style").setView(sv).setPositiveButton("Done", null).create()
+    d.setOnDismissListener { onClosed() }
+    d.show()
+}
+
+// ------------------------------------------------------------------ text box editor
+
+private class TextPreview(ctx: Context, val ui: Ui, val a: Annot) : View(ctx) {
+    private val scale = ui.density * 1.25f
+    private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init {
+        setBackgroundColor(0)
+    }
+
+    override fun onMeasure(w: Int, h: Int) {
+        a.fit()
+        val ph = (a.rects[0].height() * scale + ui.dp(28)).toInt()
+        setMeasuredDimension(MeasureSpec.getSize(w), ph)
+    }
+
+    override fun onDraw(c: Canvas) {
+        bg.color = Color.WHITE
+        c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), ui.dpf(12f), ui.dpf(12f), bg)
+        c.save()
+        c.translate(ui.dpf(14f), ui.dpf(14f))
+        c.scale(scale, scale)
+        c.translate(-a.rects[0].left, -a.rects[0].top)
+        a.draw(c)
+        c.restore()
+    }
+}
+
+/** Full text editor: live preview, font, size, alignment, colours, background and border. [t] is edited in place. */
+fun textEditorDialog(ctx: Context, ui: Ui, t: Annot, title: String, onDone: (Annot) -> Unit) {
+    val root = LinearLayout(ctx)
+    root.orientation = LinearLayout.VERTICAL
+    root.setBackgroundColor(ui.bg)
+
+    var dialog: Dialog? = null
+    val head = LinearLayout(ctx)
+    head.gravity = Gravity.CENTER_VERTICAL
+    head.setBackgroundColor(ui.bar)
+    head.addView(ui.button("Cancel") { dialog?.dismiss() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).also { it.leftMargin = ui.dp(8) })
+    val tl = ui.label(title, 17f, ui.text, true)
+    tl.gravity = Gravity.CENTER
+    head.addView(tl, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    head.addView(ui.button("Done", true) {
+        if (t.text.isBlank()) {
+            Toast.makeText(ctx, "Type some text first", Toast.LENGTH_SHORT).show()
+        } else {
+            dialog?.dismiss()
+            onDone(t)
+        }
+    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).also { it.rightMargin = ui.dp(8) })
+    root.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(56)))
+
+    val col = LinearLayout(ctx)
+    col.orientation = LinearLayout.VERTICAL
+    col.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(24))
+    val preview = TextPreview(ctx, ui, t)
+    fun refresh() {
+        preview.requestLayout()
+        preview.invalidate()
+    }
+    col.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+    val et = EditText(ctx)
+    et.setText(t.text)
+    et.hint = "Type here"
+    et.setTextColor(ui.text)
+    et.setHintTextColor(ui.sub)
+    et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+    et.minLines = 3
+    et.gravity = Gravity.TOP or Gravity.START
+    et.background = ui.rounded(ui.bar, 12, 1, ui.line)
+    et.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
+    et.addTextChangedListener(object : android.text.TextWatcher {
+        override fun afterTextChanged(e: android.text.Editable?) {
+            t.text = e?.toString() ?: ""
+            refresh()
+        }
+
+        override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+    })
+    col.addView(et, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also { it.topMargin = ui.dp(12) })
+
+    fun section(s: String) = col.addView(sectionLabel(ctx, ui, s))
+    section("Font")
+    col.addView(chipRow(ctx, ui, listOf("Sans", "Serif", "Mono"), t.family) { t.family = it; refresh() })
+    val styleRow = LinearLayout(ctx)
+    styleRow.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(2))
+    val lp = { LinearLayout.LayoutParams(ui.dp(46), ui.dp(40)).also { it.setMargins(ui.dp(3), 0, ui.dp(3), 0) } }
+    styleRow.addView(toggleChip(ctx, ui, "B", t.bold, true, false) { t.bold = it; refresh() }, lp())
+    styleRow.addView(toggleChip(ctx, ui, "I", t.italic, false, true) { t.italic = it; refresh() }, lp())
+    val sp = View(ctx)
+    styleRow.addView(sp, LinearLayout.LayoutParams(ui.dp(16), 1))
+    val aligns = listOf(Ic.ALIGN_L, Ic.ALIGN_C, Ic.ALIGN_R)
+    val alignViews = ArrayList<ImageView>()
+    fun paintAlign() {
+        for ((i, v) in alignViews.withIndex()) {
+            val on = t.align == i
+            ui.setTint(v, if (on) Color.WHITE else ui.text)
+            v.background = ui.rounded(if (on) ui.accent else ui.chip, 18)
+        }
+    }
+    for ((i, ic) in aligns.withIndex()) {
+        val v = ui.icon(ic, ui.text, 40) {
+            t.align = i
+            paintAlign()
+            refresh()
+        }
+        v.layoutParams = lp()
+        alignViews.add(v)
+        styleRow.addView(v)
+    }
+    paintAlign()
+    col.addView(styleRow)
+    col.addView(sliderRow(ctx, ui, "Size", 8f, 72f, t.fontSize, " pt") { t.fontSize = it; refresh() })
+
+    section("Text colour")
+    col.addView(colorRow(ctx, ui, t.color) { t.color = it; refresh() })
+    section("Background")
+    col.addView(colorRow(ctx, ui, t.fill, true) {
+        t.fill = it
+        if (it != 0 && t.fillAlpha < 0.05f) t.fillAlpha = 1f
+        refresh()
+    })
+    col.addView(sliderRow(ctx, ui, "Opacity", 5f, 100f, t.fillAlpha * 100f, "%") { t.fillAlpha = it / 100f; refresh() })
+    section("Border")
+    col.addView(colorRow(ctx, ui, t.borderColor) { t.borderColor = it; refresh() })
+    col.addView(sliderRow(ctx, ui, "Thickness", 0f, 6f, t.border, " pt") { t.border = if (it < 0.3f) 0f else it; refresh() })
+    col.addView(sliderRow(ctx, ui, "Corners", 0f, 20f, t.radius, " pt") { t.radius = it; refresh() })
+
+    val sv = ScrollView(ctx)
+    sv.addView(col)
+    root.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+    applyInsets(root)
+    dialog = fullScreenDialog(ctx, root)
+    dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    dialog.show()
+    if (t.text.isEmpty()) {
+        et.requestFocus()
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    }
 }
 
 // ------------------------------------------------------------------ signature

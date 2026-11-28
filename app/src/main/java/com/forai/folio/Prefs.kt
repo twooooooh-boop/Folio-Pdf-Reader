@@ -28,6 +28,10 @@ object Prefs {
     fun width(key: String, def: Float) = sp.getFloat("w_$key", def)
     fun setWidth(key: String, v: Float) = sp.edit().putFloat("w_$key", v).apply()
 
+    var textStyle: String?
+        get() = sp.getString("textstyle", null)
+        set(v) = sp.edit().putString("textstyle", v).apply()
+
     fun lastPage(uri: String) = sp.getInt("p_" + uri.hashCode(), 0)
     fun setLastPage(uri: String, p: Int) = sp.edit().putInt("p_" + uri.hashCode(), p).apply()
 

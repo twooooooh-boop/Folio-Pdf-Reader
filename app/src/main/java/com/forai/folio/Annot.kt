@@ -1,6 +1,9 @@
 package com.forai.folio
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
@@ -10,6 +13,7 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -21,7 +25,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-enum class Kind { INK, HIGHLIGHT, UNDERLINE, STRIKE, RECT, OVAL, LINE, ARROW, TEXT, NOTE }
+enum class Kind { INK, HIGHLIGHT, UNDERLINE, STRIKE, RECT, OVAL, LINE, ARROW, TEXT, NOTE, IMAGE }
 
 private object Shared {
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -47,6 +51,21 @@ class Annot(var page: Int, val kind: Kind) {
     var text = ""
     var fontSize = 14f
 
+    // styling that stays editable after the mark was created
+    var fill = 0              // 0 = no fill, otherwise a colour (alpha comes from fillAlpha)
+    var fillAlpha = 1f
+    var dash = 0              // 0 solid, 1 dashed, 2 dotted
+    var radius = 0f           // corner radius (rectangles and text boxes)
+    var ends = if (kind == Kind.ARROW) 1 else 0   // lines: 0 none, 1 arrow at end, 2 arrows at both ends
+    var family = 0            // text: 0 sans, 1 serif, 2 mono
+    var bold = false
+    var italic = false
+    var align = 0             // text: 0 left, 1 centre, 2 right
+    var border = 0f           // text box outline width
+    var borderColor = Color.BLACK
+    var image: ByteArray? = null
+    private var bmp: Bitmap? = null
+
     fun copy(): Annot {
         val a = Annot(page, kind)
         a.assign(this)
@@ -62,12 +81,26 @@ class Annot(var page: Int, val kind: Kind) {
         marker = o.marker
         text = o.text
         fontSize = o.fontSize
+        fill = o.fill
+        fillAlpha = o.fillAlpha
+        dash = o.dash
+        radius = o.radius
+        ends = o.ends
+        family = o.family
+        bold = o.bold
+        italic = o.italic
+        align = o.align
+        border = o.border
+        borderColor = o.borderColor
+        if (image !== o.image) bmp = null
+        image = o.image
         strokes = ArrayList(o.strokes.map { s -> ArrayList(s.map { PointF(it.x, it.y) }) })
         rects = ArrayList(o.rects.map { RectF(it) })
     }
 
     val isLinear get() = kind == Kind.INK || kind == Kind.LINE || kind == Kind.ARROW
     val canResize get() = kind != Kind.NOTE && kind != Kind.HIGHLIGHT && kind != Kind.UNDERLINE && kind != Kind.STRIKE
+    val isShape get() = kind == Kind.RECT || kind == Kind.OVAL || kind == Kind.LINE || kind == Kind.ARROW
 
     fun bounds(): RectF {
         val b = RectF()
@@ -111,6 +144,7 @@ class Annot(var page: Int, val kind: Kind) {
             Kind.RECT -> {
                 val r = rects.firstOrNull() ?: return false
                 val outer = RectF(r).apply { inset(-reach, -reach) }
+                if (fill != 0 && fillAlpha > 0.05f) return outer.contains(x, y)
                 val inner = RectF(r).apply { inset(reach, reach) }
                 return outer.contains(x, y) && !inner.contains(x, y)
             }
@@ -119,6 +153,7 @@ class Annot(var page: Int, val kind: Kind) {
                 val rx = max(r.width() / 2, 0.5f)
                 val ry = max(r.height() / 2, 0.5f)
                 val d = hypot((x - r.centerX()) / rx, (y - r.centerY()) / ry)
+                if (fill != 0 && fillAlpha > 0.05f) return d <= 1f + reach / min(rx, ry)
                 return abs(d - 1f) <= reach / min(rx, ry)
             }
             else -> {
@@ -161,17 +196,36 @@ class Annot(var page: Int, val kind: Kind) {
 
     // ---- text boxes ----
 
+    private fun typeface(): Typeface {
+        val base = when (family) {
+            1 -> Typeface.SERIF
+            2 -> Typeface.MONOSPACE
+            else -> Typeface.SANS_SERIF
+        }
+        val style = when {
+            bold && italic -> Typeface.BOLD_ITALIC
+            bold -> Typeface.BOLD
+            italic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
+        return Typeface.create(base, style)
+    }
+
     fun layout(): StaticLayout {
         val tp = Shared.text
         tp.reset()
         tp.isAntiAlias = true
         tp.color = color
         tp.textSize = fontSize
-        tp.typeface = Typeface.SANS_SERIF
-        val w = max(((rects.firstOrNull()?.width() ?: 120f) - 4f).toInt(), 12)
+        tp.typeface = typeface()
+        val w = max(((rects.firstOrNull()?.width() ?: 120f) - 2 * PAD).toInt(), 12)
         val t = if (text.isEmpty()) " " else text
-        return StaticLayout.Builder.obtain(t, 0, t.length, tp, w)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).build()
+        val al = when (align) {
+            1 -> Layout.Alignment.ALIGN_CENTER
+            2 -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_NORMAL
+        }
+        return StaticLayout.Builder.obtain(t, 0, t.length, tp, w).setAlignment(al).setIncludePad(false).build()
     }
 
     /** Wrapped lines as they are drawn, with the baseline of each one relative to the box top. */
@@ -181,14 +235,31 @@ class Annot(var page: Int, val kind: Kind) {
         for (i in 0 until l.lineCount) {
             var line = text.substring(min(l.getLineStart(i), text.length), min(l.getLineEnd(i), text.length))
             line = line.trimEnd('\n', '\r')
-            out.add(Pair(line, 2f + l.getLineBaseline(i)))
+            out.add(Pair(line, PAD + l.getLineBaseline(i)))
         }
         return out
     }
 
     fun fit() {
         val r = rects.firstOrNull() ?: return
-        r.bottom = r.top + layout().height + 4f
+        r.bottom = r.top + layout().height + 2 * PAD
+    }
+
+    private fun bitmap(): Bitmap? {
+        bmp?.let { return it }
+        val b = image ?: return null
+        bmp = try {
+            BitmapFactory.decodeByteArray(b, 0, b.size)
+        } catch (e: Throwable) {
+            null
+        }
+        return bmp
+    }
+
+    private fun dashEffect(w: Float): DashPathEffect? = when (dash) {
+        1 -> DashPathEffect(floatArrayOf(max(w, 1f) * 4f, max(w, 1f) * 3f), 0f)
+        2 -> DashPathEffect(floatArrayOf(0.01f, max(w, 1f) * 2.2f), 0f)
+        else -> null
     }
 
     // ---- drawing ----
@@ -240,11 +311,21 @@ class Annot(var page: Int, val kind: Kind) {
             }
             Kind.RECT, Kind.OVAL -> {
                 val r = rects.firstOrNull() ?: return
-                p.style = Paint.Style.STROKE
-                p.color = withAlpha(color, alpha)
-                p.strokeWidth = width
-                p.strokeJoin = Paint.Join.MITER
-                if (kind == Kind.RECT) c.drawRect(r, p) else c.drawOval(r, p)
+                if (fill != 0) {
+                    p.style = Paint.Style.FILL
+                    p.color = withAlpha(fill, fillAlpha)
+                    if (kind == Kind.RECT) c.drawRoundRect(r, radius, radius, p) else c.drawOval(r, p)
+                }
+                if (width > 0f) {
+                    p.style = Paint.Style.STROKE
+                    p.color = withAlpha(color, alpha)
+                    p.strokeWidth = width
+                    p.strokeJoin = Paint.Join.MITER
+                    p.strokeCap = if (dash == 2) Paint.Cap.ROUND else Paint.Cap.BUTT
+                    p.pathEffect = dashEffect(width)
+                    if (kind == Kind.RECT) c.drawRoundRect(r, radius, radius, p) else c.drawOval(r, p)
+                    p.pathEffect = null
+                }
             }
             Kind.LINE, Kind.ARROW -> {
                 val s = strokes.firstOrNull() ?: return
@@ -253,21 +334,54 @@ class Annot(var page: Int, val kind: Kind) {
                 p.color = withAlpha(color, alpha)
                 p.strokeWidth = width
                 p.strokeCap = Paint.Cap.ROUND
+                p.pathEffect = dashEffect(width)
                 val a = s.first()
                 val b = s.last()
                 c.drawLine(a.x, a.y, b.x, b.y, p)
-                if (kind == Kind.ARROW) {
-                    val (h1, h2) = arrowHead(a, b)
+                p.pathEffect = null
+                val len = headLength(width)
+                if (ends >= 1) {
+                    val (h1, h2) = arrowHead(a, b, len)
                     c.drawLine(b.x, b.y, h1.x, h1.y, p)
                     c.drawLine(b.x, b.y, h2.x, h2.y, p)
+                }
+                if (ends >= 2) {
+                    val (h1, h2) = arrowHead(b, a, len)
+                    c.drawLine(a.x, a.y, h1.x, h1.y, p)
+                    c.drawLine(a.x, a.y, h2.x, h2.y, p)
                 }
             }
             Kind.TEXT -> {
                 val r = rects.firstOrNull() ?: return
+                if (fill != 0) {
+                    p.style = Paint.Style.FILL
+                    p.color = withAlpha(fill, fillAlpha)
+                    c.drawRoundRect(r, radius, radius, p)
+                }
+                if (border > 0f) {
+                    p.style = Paint.Style.STROKE
+                    p.color = borderColor
+                    p.strokeWidth = border
+                    val h = border / 2
+                    c.drawRoundRect(RectF(r.left + h, r.top + h, r.right - h, r.bottom - h), radius, radius, p)
+                }
                 c.save()
-                c.translate(r.left + 2f, r.top + 2f)
+                c.translate(r.left + PAD, r.top + PAD)
                 layout().draw(c)
                 c.restore()
+            }
+            Kind.IMAGE -> {
+                val r = rects.firstOrNull() ?: return
+                val b = bitmap()
+                if (b != null) {
+                    p.isFilterBitmap = true
+                    p.alpha = (alpha.coerceIn(0f, 1f) * 255).toInt()
+                    c.drawBitmap(b, null, r, p)
+                } else {
+                    p.style = Paint.Style.STROKE
+                    p.color = Color.GRAY
+                    c.drawRect(r, p)
+                }
             }
             Kind.NOTE -> {
                 val r = rects.firstOrNull() ?: return
@@ -287,6 +401,10 @@ class Annot(var page: Int, val kind: Kind) {
     }
 
     companion object {
+        const val PAD = 4f
+
+        fun headLength(w: Float) = max(10f, w * 4.5f)
+
         fun arrowHead(a: PointF, b: PointF, lenIn: Float = 0f): Pair<PointF, PointF> {
             val ang = atan2(b.y - a.y, b.x - a.x)
             val len = if (lenIn > 0) lenIn else 10f
@@ -306,6 +424,19 @@ class Annot(var page: Int, val kind: Kind) {
             a.marker = o.optBoolean("marker")
             a.text = o.optString("text")
             a.fontSize = o.optDouble("font", 14.0).toFloat()
+            a.fill = o.optInt("fill", 0)
+            a.fillAlpha = o.optDouble("fillA", 1.0).toFloat()
+            a.dash = o.optInt("dash", 0)
+            a.radius = o.optDouble("radius", 0.0).toFloat()
+            a.ends = o.optInt("ends", a.ends)
+            a.family = o.optInt("family", 0)
+            a.bold = o.optBoolean("bold")
+            a.italic = o.optBoolean("italic")
+            a.align = o.optInt("align", 0)
+            a.border = o.optDouble("border", 0.0).toFloat()
+            a.borderColor = o.optInt("borderColor", Color.BLACK)
+            val img = o.optString("img", "")
+            if (img.isNotEmpty()) a.image = Base64.decode(img, Base64.NO_WRAP)
             val ss = o.getJSONArray("strokes")
             for (i in 0 until ss.length()) {
                 val s = ss.getJSONArray(i)
@@ -331,6 +462,10 @@ class Annot(var page: Int, val kind: Kind) {
         o.put("page", page).put("kind", kind.name).put("id", id).put("color", color)
         o.put("width", width.toDouble()).put("alpha", alpha.toDouble()).put("marker", marker)
         o.put("text", text).put("font", fontSize.toDouble())
+        o.put("fill", fill).put("fillA", fillAlpha.toDouble()).put("dash", dash).put("radius", radius.toDouble())
+        o.put("ends", ends).put("family", family).put("bold", bold).put("italic", italic).put("align", align)
+        o.put("border", border.toDouble()).put("borderColor", borderColor)
+        image?.let { o.put("img", Base64.encodeToString(it, Base64.NO_WRAP)) }
         val ss = JSONArray()
         for (s in strokes) {
             val l = JSONArray()

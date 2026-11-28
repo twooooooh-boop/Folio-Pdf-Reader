@@ -20,6 +20,7 @@ import android.view.View
 import android.widget.OverScroller
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.ln
@@ -302,6 +303,12 @@ class PdfView(ctx: Context) : View(ctx) {
     }
 
     fun refresh() = invalidate()
+
+    fun viewCenterOnPage(pg: Int): PointF {
+        val p = toPage(pg, width / 2f, height / 2f)
+        clampToPage(pg, p)
+        return p
+    }
 
     // ------------------------------------------------------------------ layout
 
@@ -924,7 +931,18 @@ class PdfView(ctx: Context) : View(ctx) {
                 2 -> PointF(b.left, b.top)
                 else -> PointF(b.right, b.top)
             }
-            val nb = RectF(min(fixed.x, p.x), min(fixed.y, p.y), max(fixed.x, p.x), max(fixed.y, p.y))
+            var nb = RectF(min(fixed.x, p.x), min(fixed.y, p.y), max(fixed.x, p.x), max(fixed.y, p.y))
+            if (a.kind == Kind.IMAGE) {
+                // pictures keep their proportions
+                val aspect = b.height() / max(b.width(), 1f)
+                val w = max(abs(p.x - fixed.x), 12f)
+                val h = w * aspect
+                val sx = if (p.x >= fixed.x) 1f else -1f
+                val sy = if (p.y >= fixed.y) 1f else -1f
+                val x2 = fixed.x + sx * w
+                val y2 = fixed.y + sy * h
+                nb = RectF(min(fixed.x, x2), min(fixed.y, y2), max(fixed.x, x2), max(fixed.y, y2))
+            }
             if (nb.width() > 6f && nb.height() > 6f) a.scaleTo(b, nb)
         }
         invalidate()

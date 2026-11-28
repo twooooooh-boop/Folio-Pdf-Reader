@@ -86,7 +86,8 @@ class Ui(val ctx: Context) {
 
 enum class Ic {
     SELECT, PEN, MARKER, ERASER, RECT, OVAL, LINE, ARROW, TEXT, NOTE, SIGN, UNDO, REDO, SEARCH, PAGES, LIST,
-    MORE, SAVE, CLOSE, UP, DOWN, OPEN, MOON, COPY, TRASH, ROTATE, EXTRACT, PLUS, CHECK, UNDERLINE, STRIKE, EDIT
+    MORE, SAVE, CLOSE, UP, DOWN, OPEN, MOON, COPY, TRASH, ROTATE, EXTRACT, PLUS, CHECK, UNDERLINE, STRIKE, EDIT,
+    IMAGE, STYLE, ALIGN_L, ALIGN_C, ALIGN_R
 }
 
 /** Simple geometric icons drawn on a 24x24 grid. */
@@ -259,6 +260,44 @@ class IconDrawable(val ic: Ic, var color: Int) : Drawable() {
                 line(c, 5f, 12f, 19f, 12f)
             }
             Ic.CHECK -> poly(c, false, 5f, 13f, 10f, 18f, 19f, 7f)
+            Ic.IMAGE -> {
+                c.drawRoundRect(RectF(4f, 5f, 20f, 19f), 2f, 2f, p)
+                dot(c, 9f, 10f)
+                poly(c, false, 4f, 17f, 10f, 12f, 14f, 16f, 17f, 13f, 20f, 16f)
+            }
+            Ic.STYLE -> {
+                line(c, 4f, 7f, 20f, 7f)
+                line(c, 4f, 12f, 20f, 12f)
+                line(c, 4f, 17f, 20f, 17f)
+                p.style = Paint.Style.FILL
+                p.color = Color.WHITE
+                c.drawCircle(9f, 7f, 2.4f, p)
+                c.drawCircle(15f, 12f, 2.4f, p)
+                c.drawCircle(8f, 17f, 2.4f, p)
+                p.style = Paint.Style.STROKE
+                p.color = color
+                c.drawCircle(9f, 7f, 2.4f, p)
+                c.drawCircle(15f, 12f, 2.4f, p)
+                c.drawCircle(8f, 17f, 2.4f, p)
+            }
+            Ic.ALIGN_L -> {
+                line(c, 4f, 6f, 20f, 6f)
+                line(c, 4f, 10f, 14f, 10f)
+                line(c, 4f, 14f, 20f, 14f)
+                line(c, 4f, 18f, 14f, 18f)
+            }
+            Ic.ALIGN_C -> {
+                line(c, 4f, 6f, 20f, 6f)
+                line(c, 7f, 10f, 17f, 10f)
+                line(c, 4f, 14f, 20f, 14f)
+                line(c, 7f, 18f, 17f, 18f)
+            }
+            Ic.ALIGN_R -> {
+                line(c, 4f, 6f, 20f, 6f)
+                line(c, 10f, 10f, 20f, 10f)
+                line(c, 4f, 14f, 20f, 14f)
+                line(c, 10f, 18f, 20f, 18f)
+            }
             Ic.UNDERLINE -> {
                 path.reset()
                 path.moveTo(7f, 4f)

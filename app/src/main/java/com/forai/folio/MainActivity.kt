@@ -8,7 +8,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
+import android.media.ExifInterface
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import android.graphics.PointF
 import android.graphics.RectF
 import android.net.Uri
@@ -92,6 +98,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         const val REQ_MERGE = 2
         const val REQ_COPY = 3
         const val REQ_EXTRACT = 4
+        const val REQ_IMAGE = 5
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -259,13 +266,24 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
         selBar = floatingBar()
         selBar.addView(barBtn(Ic.COPY) { copySelection() })
-        selBar.addView(barBtn(Ic.MARKER) { markup(Kind.HIGHLIGHT) })
+        for (hc in intArrayOf(0xFFFFD600.toInt(), 0xFF66BB6A.toInt(), 0xFFFF6FA5.toInt(), 0xFF4FC3F7.toInt())) {
+            val dot = View(this)
+            dot.background = ui.rounded(hc, 14, 1, ui.line)
+            val dlp = LinearLayout.LayoutParams(ui.dp(28), ui.dp(28))
+            dlp.setMargins(ui.dp(6), 0, ui.dp(6), 0)
+            dot.setOnClickListener {
+                Prefs.setColor("hl", hc)
+                markup(Kind.HIGHLIGHT)
+            }
+            selBar.addView(dot, dlp)
+        }
         selBar.addView(barBtn(Ic.UNDERLINE) { markup(Kind.UNDERLINE) })
         selBar.addView(barBtn(Ic.STRIKE) { markup(Kind.STRIKE) })
         selBar.addView(barBtn(Ic.CLOSE) { pdf.clearTextSelection() })
         area.addView(selBar, floatingParams())
 
         annotBar = floatingBar()
+        annotBar.addView(barBtn(Ic.STYLE) { pdf.selected?.let { openStyle(it) } })
         annotBar.addView(barBtn(Ic.TRASH) { deleteSelected() })
         annotBar.addView(barBtn(Ic.EDIT) { pdf.selected?.let { onEditText(it) } })
         annotBar.addView(barBtn(Ic.COPY) { duplicateSelected() })
@@ -304,6 +322,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         toolButtons[Tool.RECT] = shapeBtn
         addTool(tools, Tool.TEXT, Ic.TEXT)
         addTool(tools, Tool.NOTE, Ic.NOTE)
+        tools.addView(ui.icon(Ic.IMAGE) { pickImage() }, toolLp())
         addTool(tools, Tool.SIGN, Ic.SIGN)
         addTool(tools, Tool.ERASER, Ic.ERASER)
         val hs = android.widget.HorizontalScrollView(this)
@@ -469,6 +488,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             REQ_MERGE -> mergeFrom(uri, null)
             REQ_COPY -> writeCopy(uri)
             REQ_EXTRACT -> writeExtract(uri)
+            REQ_IMAGE -> addImage(uri)
         }
     }
 
@@ -981,7 +1001,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         pdf.curColor = Prefs.color(key, defaultColor(t))
         pdf.curWidth = Prefs.width(key, defaultWidth(t))
         when (t) {
-            Tool.PEN, Tool.MARKER, Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW, Tool.TEXT, Tool.NOTE ->
+            Tool.PEN, Tool.MARKER, Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW, Tool.NOTE ->
                 showProps(pdf.curColor, pdf.curWidth, t, t != Tool.NOTE)
             else -> if (pdf.selected == null) propsBar.visibility = View.GONE
         }
@@ -1080,7 +1100,11 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             if (pdf.tool == Tool.SELECT) propsBar.visibility = View.GONE
             return
         }
-        annotBar.getChildAt(1).visibility = if (a.kind == Kind.TEXT || a.kind == Kind.NOTE) View.VISIBLE else View.GONE
+        annotBar.getChildAt(2).visibility = if (a.kind == Kind.TEXT || a.kind == Kind.NOTE) View.VISIBLE else View.GONE
+        if (a.kind == Kind.IMAGE) {
+            propsBar.visibility = View.GONE
+            return
+        }
         val hasWidth = !(a.kind == Kind.HIGHLIGHT || a.kind == Kind.UNDERLINE || a.kind == Kind.STRIKE || a.kind == Kind.NOTE)
         showProps(a.color, if (a.kind == Kind.TEXT) a.fontSize else a.width, null, hasWidth, a)
     }
@@ -1104,21 +1128,22 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         val d = doc ?: return
         val g = d.geoms.getOrNull(page) ?: return
         when (tool) {
-            Tool.TEXT -> textInputDialog(this, ui, "Text", "", true) { s ->
-                if (s.isBlank()) return@textInputDialog
+            Tool.TEXT -> {
                 val a = Annot(page, Kind.TEXT)
-                a.color = pdf.curColor
-                a.fontSize = pdf.curWidth
-                a.text = s
+                loadTextStyle(a)
                 val w = min(220f, g.dispW - 8f).coerceAtLeast(60f)
                 val left = x.coerceIn(2f, max(2f, g.dispW - w - 2f))
                 a.rects.add(RectF(left, y, left + w, y))
                 a.fit()
-                val bottomEdge = a.rects[0].bottom
-                if (bottomEdge > g.dispH) a.move(0f, g.dispH - bottomEdge)
-                store.add(a)
-                setTool(Tool.SELECT)
-                pdf.select(a)
+                textEditorDialog(this, ui, a, "New text") { t ->
+                    t.fit()
+                    val bottomEdge = t.rects[0].bottom
+                    if (bottomEdge > g.dispH) t.move(0f, g.dispH - bottomEdge)
+                    saveTextStyle(t)
+                    store.add(t)
+                    setTool(Tool.SELECT)
+                    pdf.select(t)
+                }
             }
             Tool.NOTE -> textInputDialog(this, ui, "Note", "", true) { s ->
                 val a = Annot(page, Kind.NOTE)
@@ -1155,16 +1180,149 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     override fun onEditText(a: Annot) {
         if (!canEdit()) return
-        val title = if (a.kind == Kind.NOTE) "Note" else "Text"
-        textInputDialog(this, ui, title, a.text, true) { s ->
-            if (a.kind == Kind.TEXT && s.isBlank()) {
-                store.remove(a)
-                return@textInputDialog
+        if (a.kind == Kind.TEXT) {
+            textEditorDialog(this, ui, a.copy(), "Edit text") { t ->
+                val before = a.copy()
+                a.assign(t)
+                a.fit()
+                saveTextStyle(a)
+                store.modified(a, before)
             }
+            return
+        }
+        textInputDialog(this, ui, "Note", a.text, true) { s ->
             val before = a.copy()
             a.text = s
-            if (a.kind == Kind.TEXT) a.fit()
             store.modified(a, before)
+        }
+    }
+
+    private fun openStyle(a: Annot) {
+        if (!canEdit()) return
+        if (a.kind == Kind.TEXT) {
+            onEditText(a)
+            return
+        }
+        val before = a.copy()
+        val beforeJson = a.toJson().toString()
+        styleDialog(this, ui, a, { pdf.refresh() }) {
+            if (a.toJson().toString() != beforeJson) store.modified(a, before)
+            if (pdf.selected === a) onAnnotSelected(a)
+        }
+    }
+
+    private fun loadTextStyle(a: Annot) {
+        val js = try {
+            Prefs.textStyle?.let { JSONObject(it) }
+        } catch (_: Exception) {
+            null
+        }
+        a.fontSize = js?.optDouble("size", 16.0)?.toFloat() ?: 16f
+        a.color = js?.optInt("color", Color.BLACK) ?: Color.BLACK
+        a.family = js?.optInt("family", 0) ?: 0
+        a.bold = js?.optBoolean("bold", false) ?: false
+        a.italic = js?.optBoolean("italic", false) ?: false
+        a.align = js?.optInt("align", 0) ?: 0
+        a.fill = js?.optInt("fill", 0) ?: 0
+        a.fillAlpha = js?.optDouble("fillA", 1.0)?.toFloat() ?: 1f
+        a.border = js?.optDouble("border", 0.0)?.toFloat() ?: 0f
+        a.borderColor = js?.optInt("borderColor", Color.BLACK) ?: Color.BLACK
+        a.radius = js?.optDouble("radius", 0.0)?.toFloat() ?: 0f
+    }
+
+    private fun saveTextStyle(a: Annot) {
+        Prefs.textStyle = JSONObject().put("size", a.fontSize.toDouble()).put("color", a.color).put("family", a.family)
+            .put("bold", a.bold).put("italic", a.italic).put("align", a.align).put("fill", a.fill)
+            .put("fillA", a.fillAlpha.toDouble()).put("border", a.border.toDouble()).put("borderColor", a.borderColor)
+            .put("radius", a.radius.toDouble()).toString()
+    }
+
+    // ------------------------------------------------------------------ pictures
+
+    private fun pickImage() {
+        if (!canEdit()) return
+        val i = Intent(Intent.ACTION_GET_CONTENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = "image/*"
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_IMAGE)
+        } catch (e: ActivityNotFoundException) {
+            toast("No gallery or file picker available")
+        }
+    }
+
+    private class Img(val bytes: ByteArray, val w: Int, val h: Int)
+
+    private fun decodeImage(uri: Uri): Img {
+        val bounds = BitmapFactory.Options()
+        bounds.inJustDecodeBounds = true
+        (contentResolver.openInputStream(uri) ?: throw IOException("Cannot open image")).use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / sample > 2400) sample *= 2
+        val o = BitmapFactory.Options()
+        o.inSampleSize = sample
+        var bmp = (contentResolver.openInputStream(uri) ?: throw IOException("Cannot open image")).use { BitmapFactory.decodeStream(it, null, o) }
+            ?: throw IOException("This image format is not supported")
+        val orient = try {
+            contentResolver.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) } ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (_: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        val deg = when (orient) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        val longest = max(bmp.width, bmp.height)
+        val sc = if (longest > 1600) 1600f / longest else 1f
+        if (deg != 0f || sc != 1f) {
+            val m = Matrix()
+            m.postScale(sc, sc)
+            m.postRotate(deg)
+            bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        }
+        val out = ByteArrayOutputStream()
+        if (bmp.hasAlpha()) bmp.compress(Bitmap.CompressFormat.PNG, 100, out) else bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        return Img(out.toByteArray(), bmp.width, bmp.height)
+    }
+
+    private fun addImage(uri: Uri) {
+        val d = doc ?: return
+        val page = pdf.currentPage
+        val g = d.geoms.getOrNull(page) ?: return
+        val busy = busyDialog(this, ui, "Adding picture…")
+        Bg.io.execute {
+            var img: Img? = null
+            var err: Throwable? = null
+            try {
+                img = decodeImage(uri)
+            } catch (t: Throwable) {
+                err = t
+            }
+            Bg.ui.post {
+                busy.dismiss()
+                if (err != null || img == null) {
+                    error("Couldn't add the picture", err)
+                    return@post
+                }
+                var w = min(g.dispW * 0.5f, 260f)
+                var h = w * img.h / img.w
+                if (h > g.dispH * 0.8f) {
+                    h = g.dispH * 0.8f
+                    w = h * img.w / img.h
+                }
+                val c = pdf.viewCenterOnPage(page)
+                val left = (c.x - w / 2).coerceIn(0f, max(0f, g.dispW - w))
+                val top = (c.y - h / 2).coerceIn(0f, max(0f, g.dispH - h))
+                val a = Annot(page, Kind.IMAGE)
+                a.image = img.bytes
+                a.rects.add(RectF(left, top, left + w, top + h))
+                store.add(a)
+                setTool(Tool.SELECT)
+                pdf.select(a)
+            }
         }
     }
 

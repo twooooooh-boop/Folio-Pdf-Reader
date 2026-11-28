@@ -8,6 +8,8 @@ Android Studio: open this folder and run. GitHub Actions: push to `main`; `.gith
 
 ## What it does
 
+- Two reading modes: scroll (continuous) and book view (one page at a time, swipe sideways). Toggle with the book icon left of the page slider.
+- Page slider above the tools: drag to travel; coloured dots mark pages that hold drawings, markup, text, notes, pictures or shapes. Tap a dot for a preview panel of what is on that page, with Locate (jump to it) and Close.
 - Smooth continuous reading: tiled rendering, pinch / double-tap zoom, fling, fast scroller, night mode, remembers your page.
 - Text selection (long-press, drag), copy, search with highlighted results, contents (outline), tappable links.
 - Marks: pen, highlighter, highlight (4 colours) / underline / strike-through of selected text, rectangle, oval, line, arrow, text box, sticky note, pictures, signature, eraser.

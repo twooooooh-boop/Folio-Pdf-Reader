@@ -87,7 +87,7 @@ class Ui(val ctx: Context) {
 enum class Ic {
     SELECT, PEN, MARKER, ERASER, RECT, OVAL, LINE, ARROW, TEXT, NOTE, SIGN, UNDO, REDO, SEARCH, PAGES, LIST,
     MORE, SAVE, CLOSE, UP, DOWN, OPEN, MOON, COPY, TRASH, ROTATE, EXTRACT, PLUS, CHECK, UNDERLINE, STRIKE, EDIT,
-    IMAGE, STYLE, ALIGN_L, ALIGN_C, ALIGN_R
+    IMAGE, STYLE, ALIGN_L, ALIGN_C, ALIGN_R, BOOK, SCROLL
 }
 
 /** Simple geometric icons drawn on a 24x24 grid. */
@@ -279,6 +279,24 @@ class IconDrawable(val ic: Ic, var color: Int) : Drawable() {
                 c.drawCircle(9f, 7f, 2.4f, p)
                 c.drawCircle(15f, 12f, 2.4f, p)
                 c.drawCircle(8f, 17f, 2.4f, p)
+            }
+            Ic.BOOK -> {
+                path.reset()
+                path.moveTo(12f, 6f)
+                path.cubicTo(9f, 4f, 6f, 4f, 3.5f, 5f)
+                path.lineTo(3.5f, 18f)
+                path.cubicTo(6f, 17f, 9f, 17f, 12f, 19f)
+                path.cubicTo(15f, 17f, 18f, 17f, 20.5f, 18f)
+                path.lineTo(20.5f, 5f)
+                path.cubicTo(18f, 4f, 15f, 4f, 12f, 6f)
+                c.drawPath(path, p)
+                line(c, 12f, 6f, 12f, 19f)
+            }
+            Ic.SCROLL -> {
+                c.drawRoundRect(RectF(6f, 3.5f, 18f, 20.5f), 1.5f, 1.5f, p)
+                line(c, 9.5f, 8f, 14.5f, 8f)
+                line(c, 9.5f, 12f, 14.5f, 12f)
+                line(c, 9.5f, 16f, 12.5f, 16f)
             }
             Ic.ALIGN_L -> {
                 line(c, 4f, 6f, 20f, 6f)

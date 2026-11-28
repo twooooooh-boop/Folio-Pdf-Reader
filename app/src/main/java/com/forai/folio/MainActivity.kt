@@ -72,6 +72,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private lateinit var widthSeek: SeekBar
     private lateinit var widthLabel: TextView
     private lateinit var pageLabel: TextView
+    private lateinit var scrubber: PageScrubber
+    private lateinit var modeBtn: ImageView
     private lateinit var selBar: LinearLayout
     private lateinit var annotBar: LinearLayout
     private val toolButtons = HashMap<Tool, ImageView>()
@@ -251,6 +253,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         pdf = PdfView(this)
         pdf.host = this
         pdf.night = Prefs.night
+        pdf.presetMode(try { ViewMode.valueOf(Prefs.viewMode) } catch (_: Exception) { ViewMode.SCROLL })
         area.addView(pdf, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         home = buildHome()
         area.addView(home, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -296,6 +299,17 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         bottom.orientation = LinearLayout.VERTICAL
         bottom.setBackgroundColor(ui.bar)
         bottom.elevation = ui.dpf(8f)
+
+        val sRow = LinearLayout(this)
+        sRow.gravity = Gravity.CENTER_VERTICAL
+        modeBtn = ui.icon(Ic.SCROLL) { toggleMode() }
+        sRow.addView(modeBtn)
+        scrubber = PageScrubber(this, ui)
+        scrubber.onSeek = { pdf.goToPage(it) }
+        scrubber.onMarkTap = { openMarks(listOf(it)) }
+        sRow.addView(scrubber, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bottom.addView(sRow)
+        updateModeIcon()
 
         propsBar = LinearLayout(this)
         propsBar.gravity = Gravity.CENTER_VERTICAL
@@ -446,6 +460,9 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         titleView.text = docName
         pdf.setDocument(d, store, page)
         pageLabel.text = "${page + 1} / ${d.pageCount}"
+        scrubber.count = d.pageCount
+        scrubber.current = page
+        refreshMarks()
         updateUndoRedo()
         setTool(Tool.VIEW)
     }
@@ -609,6 +626,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     private fun onStoreChanged() {
         updateUndoRedo()
+        refreshMarks()
         pdf.refresh()
         val s = pdf.selected
         if (s != null && !store.list.contains(s)) pdf.select(null)
@@ -827,6 +845,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         if (doc != null) {
             m.menu.add(0, 2, 0, "Contents")
             m.menu.add(0, 3, 0, "Go to page…")
+            m.menu.add(0, 11, 0, "Marks list…")
+            m.menu.add(0, 12, 0, if (pdf.mode == ViewMode.BOOK) "Switch to scroll view" else "Switch to book view")
             m.menu.add(0, 4, 0, if (Prefs.night) "Night mode: on" else "Night mode: off")
             m.menu.add(0, 5, 0, "Save a copy…")
             m.menu.add(0, 6, 0, "Share")
@@ -853,6 +873,11 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
                 9 -> closeDocument()
+                11 -> {
+                    val pgs = store.list.map { it.page }.distinct().sorted()
+                    if (pgs.isEmpty()) toast("No marks yet") else openMarks(pgs)
+                }
+                12 -> toggleMode()
                 10 -> {
                     Prefs.setSignature(null)
                     toast("Signature cleared")
@@ -1080,6 +1105,37 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     override fun onPage(page: Int, count: Int) {
         pageLabel.text = "${page + 1} / $count"
+        scrubber.count = count
+        scrubber.current = page
+    }
+
+    private fun updateModeIcon() {
+        val book = pdf.mode == ViewMode.BOOK
+        modeBtn.setImageDrawable(IconDrawable(if (book) Ic.BOOK else Ic.SCROLL, if (book) ui.accent else ui.text))
+    }
+
+    private fun toggleMode() {
+        if (doc == null) return
+        val m = if (pdf.mode == ViewMode.SCROLL) ViewMode.BOOK else ViewMode.SCROLL
+        pdf.setMode(m)
+        Prefs.viewMode = m.name
+        updateModeIcon()
+        toast(if (m == ViewMode.BOOK) "Book view: swipe sideways for the next page" else "Scroll view")
+    }
+
+    private fun refreshMarks() {
+        scrubber.marks = MarkKinds.summarize(store.list)
+    }
+
+    private fun openMarks(pages: List<Int>) {
+        val d = doc ?: return
+        MarksPanel(this, ui, d, store, pages) { a -> locate(a) }.show()
+    }
+
+    private fun locate(a: Annot) {
+        pdf.goToPage(a.page)
+        pdf.showRect(a.page, a.bounds(), 1f)
+        pdf.flash(a)
     }
 
     override fun onTapEmpty() {
@@ -1437,6 +1493,9 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                     after()
                     pdf.clearCaches()
                     if (structural) pdf.structureChanged() else pdf.refresh()
+                    scrubber.count = d.pageCount
+                    onPage(min(pdf.currentPage, d.pageCount - 1), d.pageCount)
+                    refreshMarks()
                 }
             }
         }

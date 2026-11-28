@@ -1,6 +1,9 @@
 package com.forai.folio
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.view.animation.DecelerateInterpolator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -27,6 +30,8 @@ import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+
+enum class ViewMode { SCROLL, BOOK }
 
 enum class Tool { VIEW, SELECT, PEN, MARKER, ERASER, RECT, OVAL, LINE, ARROW, TEXT, NOTE, SIGN }
 
@@ -102,12 +107,19 @@ class PdfView(ctx: Context) : View(ctx) {
         private set
     var currentPage = 0
         private set
+    var mode = ViewMode.SCROLL
+        private set
+    private var flashAnnot: Annot? = null
+    private var flashStart = 0L
 
     // layout, in page points
     private var pw = FloatArray(0)
     private var ph = FloatArray(0)
     private var docY = FloatArray(0)
+    private var dxs = FloatArray(0)
     private var maxW = 1f
+    private var maxH = 1f
+    private var slotW = 1f
     private var contentW = 1f
     private var totalH = 1f
     private var fit = 1f
@@ -116,7 +128,7 @@ class PdfView(ctx: Context) : View(ctx) {
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
-    private fun docX(i: Int) = PADX + (maxW - pw[i]) / 2
+    private fun docX(i: Int) = dxs[i]
     private val ppp get() = fit * zoom
 
     // rendering
@@ -146,6 +158,8 @@ class PdfView(ctx: Context) : View(ctx) {
     private var lastFy = 0f
     private var selecting = false
     private var anim: ValueAnimator? = null
+    private var panAnim: ValueAnimator? = null
+    private var flingHandled = false
     private var thumbUntil = 0L
     private var scrub = false
 
@@ -191,7 +205,7 @@ class PdfView(ctx: Context) : View(ctx) {
         override fun onDoubleTap(e: MotionEvent): Boolean {
             val s = selected
             if (tool == Tool.SELECT && s != null && (s.kind == Kind.TEXT || s.kind == Kind.NOTE)) {
-                val pg = pageAt(e.y)
+                val pg = pageAt(e.x, e.y)
                 if (pg == s.page) {
                     val p = toPage(pg, e.x, e.y)
                     if (s.hit(p.x, p.y, dp(10f) / ppp)) {
@@ -219,6 +233,11 @@ class PdfView(ctx: Context) : View(ctx) {
 
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
             if (drag != Drag.NONE) return true
+            if (mode == ViewMode.BOOK && zoom <= 1.05f) {
+                flingHandled = true
+                snapToPage(vx)
+                return true
+            }
             val cw = contentW * ppp
             val ch = totalH * ppp
             val minX = if (cw <= width) panX.toInt() else (width - cw).toInt()
@@ -271,20 +290,78 @@ class PdfView(ctx: Context) : View(ctx) {
     fun goToPage(p: Int) {
         if (doc == null || p < 0 || p >= docY.size) return
         flinger.forceFinished(true)
-        panY = -(docY[p] - GAP / 2) * ppp
+        panAnim?.cancel()
+        if (mode == ViewMode.BOOK) panX = width / 2f - (p + 0.5f) * slotW * ppp
+        else panY = -(docY[p] - GAP / 2) * ppp
         clamp()
         invalidate()
     }
 
-    fun showRect(page: Int, r: RectF) {
+    fun showRect(page: Int, r: RectF, minZoom: Float = 1.5f) {
         if (doc == null || page < 0 || page >= docY.size) return
-        if (zoom < 1.3f) zoomAt(1.5f, width / 2f, height / 2f)
+        if (zoom < 1.3f && minZoom > 1f) zoomAt(minZoom, width / 2f, height / 2f)
         val cy = (docY[page] + r.centerY()) * ppp
         panY = height / 2f - cy
         val cx = (docX(page) + r.centerX()) * ppp
         panX = width / 2f - cx
         clamp()
         invalidate()
+    }
+
+    fun presetMode(m: ViewMode) {
+        mode = m
+    }
+
+    fun setMode(m: ViewMode) {
+        if (m == mode) return
+        val keep = currentPage
+        cancelInteraction()
+        anim?.cancel()
+        panAnim?.cancel()
+        flinger.forceFinished(true)
+        mode = m
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+        cache.evictAll()
+        pending.clear()
+        relayout()
+        goToPage(keep)
+        invalidate()
+    }
+
+    fun flash(a: Annot) {
+        flashAnnot = a
+        flashStart = System.currentTimeMillis()
+        postInvalidateOnAnimation()
+    }
+
+    private fun animatePanX(target: Float) {
+        panAnim?.cancel()
+        val start = panX
+        val v = ValueAnimator.ofFloat(0f, 1f)
+        v.duration = 220
+        v.interpolator = DecelerateInterpolator()
+        v.addUpdateListener {
+            panX = start + (target - start) * (it.animatedValue as Float)
+            clamp()
+            invalidate()
+        }
+        v.start()
+        panAnim = v
+    }
+
+    /** Book view: settle on a whole page after a swipe. */
+    private fun snapToPage(vx: Float) {
+        val n = docY.size
+        if (n == 0) return
+        val slot = slotW * ppp
+        val pos = (width / 2f - panX) / slot - 0.5f
+        var target = Math.round(pos)
+        if (vx < -700f) target = kotlin.math.floor(pos.toDouble()).toInt() + 1
+        else if (vx > 700f) target = kotlin.math.ceil(pos.toDouble()).toInt() - 1
+        target = target.coerceIn(0, n - 1)
+        animatePanX(width / 2f - (target + 0.5f) * slot)
     }
 
     fun select(a: Annot?) {
@@ -318,40 +395,64 @@ class PdfView(ctx: Context) : View(ctx) {
         pw = FloatArray(n)
         ph = FloatArray(n)
         docY = FloatArray(n)
-        var y = GAP
+        dxs = FloatArray(n)
         var mw = 1f
+        var mh = 1f
         for (i in 0 until n) {
             val g = d.geoms[i]
             pw[i] = g.dispW
             ph[i] = g.dispH
-            docY[i] = y
-            y += ph[i] + GAP
             mw = max(mw, pw[i])
+            mh = max(mh, ph[i])
         }
         maxW = mw
-        contentW = mw + 2 * PADX
-        totalH = y
-        fit = if (width > 0) width / contentW else 1f
+        maxH = mh
+        slotW = mw + 2 * PADX
+        if (mode == ViewMode.BOOK) {
+            for (i in 0 until n) {
+                dxs[i] = i * slotW + PADX + (mw - pw[i]) / 2
+                docY[i] = GAP + (mh - ph[i]) / 2
+            }
+            contentW = n * slotW
+            totalH = mh + 2 * GAP
+            fit = if (width > 0 && height > 0) min(width / slotW, height / totalH) else 1f
+        } else {
+            var y = GAP
+            for (i in 0 until n) {
+                dxs[i] = PADX + (mw - pw[i]) / 2
+                docY[i] = y
+                y += ph[i] + GAP
+            }
+            contentW = slotW
+            totalH = y
+            fit = if (width > 0) width / contentW else 1f
+        }
         clamp()
     }
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         super.onSizeChanged(w, h, ow, oh)
         val oldFit = fit
+        val keep = currentPage
+        cache.evictAll()
+        pending.clear()
         relayout()
-        if (oldFit > 0f && ow > 0) panY *= fit / oldFit
-        clamp()
+        if (mode == ViewMode.BOOK) goToPage(keep)
+        else {
+            if (oldFit > 0f && ow > 0) panY *= fit / oldFit
+            clamp()
+        }
     }
 
     private fun clamp() {
         val cw = contentW * ppp
         val ch = totalH * ppp
         panX = if (cw <= width) (width - cw) / 2f else panX.coerceIn(width - cw, 0f)
-        panY = if (ch <= height) 0f else panY.coerceIn(height - ch, 0f)
+        panY = if (ch <= height) (if (mode == ViewMode.BOOK) (height - ch) / 2f else 0f) else panY.coerceIn(height - ch, 0f)
     }
 
     private fun zoomAt(nzIn: Float, fx: Float, fy: Float) {
-        val nz = nzIn.coerceIn(0.5f, 8f)
+        val nz = nzIn.coerceIn(if (mode == ViewMode.BOOK) 1f else 0.5f, 8f)
         val k = nz / zoom
         panX = fx - (fx - panX) * k
         panY = fy - (fy - panY) * k
@@ -366,6 +467,11 @@ class PdfView(ctx: Context) : View(ctx) {
         val a = ValueAnimator.ofFloat(0f, 1f)
         a.duration = 220
         a.addUpdateListener { zoomAt(start + (target - start) * (it.animatedValue as Float), fx, fy) }
+        a.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(an: Animator) {
+                if (mode == ViewMode.BOOK && zoom <= 1.05f) snapToPage(0f)
+            }
+        })
         a.start()
         anim = a
     }
@@ -386,8 +492,15 @@ class PdfView(ctx: Context) : View(ctx) {
 
     // ------------------------------------------------------------------ coordinates
 
-    private fun pageAt(sy: Float): Int {
+    private fun pageAt(sx: Float, sy: Float): Int {
         val p = ppp
+        if (mode == ViewMode.BOOK) {
+            val i = ((sx - panX) / (slotW * p)).toInt()
+            if (i < 0 || i >= docY.size) return -1
+            val t = panY + docY[i] * p
+            val l = panX + dxs[i] * p
+            return if (sy in t..(t + ph[i] * p) && sx in l..(l + pw[i] * p)) i else -1
+        }
         for (i in docY.indices) {
             val t = panY + docY[i] * p
             val b = t + ph[i] * p
@@ -425,8 +538,14 @@ class PdfView(ctx: Context) : View(ctx) {
         for (i in docY.indices) {
             val top = panY + docY[i] * p
             val h = ph[i] * p
-            if (top + h < 0) continue
-            if (top > height) break
+            if (mode == ViewMode.BOOK) {
+                val l0 = panX + dxs[i] * p
+                if (l0 + pw[i] * p < 0) continue
+                if (l0 > width) break
+            } else {
+                if (top + h < 0) continue
+                if (top > height) break
+            }
             if (first < 0) first = i
             last = i
             drawPage(c, d, i, top, p, wantedNow, reqs)
@@ -513,6 +632,26 @@ class PdfView(ctx: Context) : View(ctx) {
 
         val s = selected
         if (s != null && s.page == i) drawSelectionBox(c, i, s)
+        val fa = flashAnnot
+        if (fa != null && fa.page == i) drawFlash(c, i, fa)
+    }
+
+    private fun drawFlash(c: Canvas, i: Int, a: Annot) {
+        val t = System.currentTimeMillis() - flashStart
+        if (t > 1800) {
+            flashAnnot = null
+            return
+        }
+        val r = screenRect(i, a.bounds())
+        val phase = (t % 600) / 600f
+        val grow = dp(4f) + dp(14f) * phase
+        r.inset(-grow, -grow)
+        stroke.color = 0xFF3D7BFF.toInt()
+        stroke.alpha = ((1f - t / 1800f) * (1f - phase * 0.6f) * 255).toInt().coerceIn(0, 255)
+        stroke.strokeWidth = dp(3f)
+        c.drawRoundRect(r, dp(10f), dp(10f), stroke)
+        stroke.alpha = 255
+        postInvalidateOnAnimation()
     }
 
     private fun drawOverlay(c: Canvas, d: PdfDoc, i: Int) {
@@ -569,6 +708,7 @@ class PdfView(ctx: Context) : View(ctx) {
     )
 
     private fun drawThumb(c: Canvas, p: Float) {
+        if (mode == ViewMode.BOOK) return
         val ch = totalH * p
         if (ch < height * 1.5f) return
         val now = System.currentTimeMillis()
@@ -583,7 +723,9 @@ class PdfView(ctx: Context) : View(ctx) {
     private fun updateCurrentPage(p: Float) {
         val mid = height / 2f
         var found = currentPage
-        for (i in docY.indices) {
+        if (mode == ViewMode.BOOK) {
+            if (docY.isNotEmpty()) found = ((width / 2f - panX) / (slotW * p)).toInt().coerceIn(0, docY.size - 1)
+        } else for (i in docY.indices) {
             val t = panY + docY[i] * p
             val b = t + ph[i] * p
             if (mid < b + GAP * p / 2) {
@@ -624,6 +766,8 @@ class PdfView(ctx: Context) : View(ctx) {
         scaleDetector.onTouchEvent(e)
         val act = e.actionMasked
         if (act == MotionEvent.ACTION_DOWN) {
+            panAnim?.cancel()
+            flingHandled = false
             multi = false
             parent?.requestDisallowInterceptTouchEvent(true)
         }
@@ -639,7 +783,10 @@ class PdfView(ctx: Context) : View(ctx) {
             return true
         }
         if (multi) {
-            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) multi = false
+            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                multi = false
+                if (mode == ViewMode.BOOK && zoom <= 1.05f) snapToPage(0f)
+            }
             return true
         }
         if (scrubTouch(e)) return true
@@ -649,7 +796,10 @@ class PdfView(ctx: Context) : View(ctx) {
             else -> {
                 val r = gestures.onTouchEvent(e)
                 if (selecting) selectionTouch(e)
-                if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) endDrag()
+                if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                    endDrag()
+                    if (mode == ViewMode.BOOK && zoom <= 1.05f && !flingHandled && !selecting && drag == Drag.NONE) snapToPage(0f)
+                }
                 r
             }
         }
@@ -667,6 +817,7 @@ class PdfView(ctx: Context) : View(ctx) {
     }
 
     private fun scrubTouch(e: MotionEvent): Boolean {
+        if (mode == ViewMode.BOOK) return false
         val ch = totalH * ppp
         if (ch < height * 1.5f) return false
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -714,7 +865,7 @@ class PdfView(ctx: Context) : View(ctx) {
     private fun drawTouch(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val pg = pageAt(e.y)
+                val pg = pageAt(e.x, e.y)
                 if (pg < 0) return true
                 val a = newAnnot(pg)
                 val p = toPage(pg, e.x, e.y)
@@ -777,7 +928,7 @@ class PdfView(ctx: Context) : View(ctx) {
 
     private fun eraseTouch(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN || e.actionMasked == MotionEvent.ACTION_MOVE) {
-            val pg = pageAt(e.y)
+            val pg = pageAt(e.x, e.y)
             if (pg >= 0) {
                 val p = toPage(pg, e.x, e.y)
                 val hit = store?.topAt(pg, p.x, p.y, dp(10f) / ppp)
@@ -791,7 +942,7 @@ class PdfView(ctx: Context) : View(ctx) {
     }
 
     private fun onTap(x: Float, y: Float) {
-        val pg = pageAt(y)
+        val pg = pageAt(x, y)
         val p = if (pg >= 0) toPage(pg, x, y) else null
         val tol = dp(10f) / ppp
         when (tool) {
@@ -846,7 +997,7 @@ class PdfView(ctx: Context) : View(ctx) {
     private fun longPress(e: MotionEvent) {
         if (tool != Tool.VIEW || drag != Drag.NONE) return
         val d = doc ?: return
-        val pg = pageAt(e.y)
+        val pg = pageAt(e.x, e.y)
         if (pg < 0) return
         val pt = d.cachedText(pg)
         if (pt == null) {

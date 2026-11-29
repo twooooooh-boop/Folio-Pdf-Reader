@@ -1218,8 +1218,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     }
 
     private fun locate(a: Annot) {
-        pdf.goToPage(a.page)
-        pdf.showRect(a.page, a.bounds(), 1f)
+        pdf.locate(a.page, a.bounds())
         pdf.flash(a)
     }
 

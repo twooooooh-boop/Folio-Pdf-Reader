@@ -294,10 +294,22 @@ class PdfView(ctx: Context) : View(ctx) {
         if (doc == null || p < 0 || p >= docY.size) return
         flinger.forceFinished(true)
         panAnim?.cancel()
+        anim?.cancel()
         if (mode == ViewMode.BOOK) panX = width / 2f - (p + 0.5f) * slotW * ppp
         else panY = insetTop - (docY[p] - GAP / 2) * ppp
         clamp()
         invalidate()
+    }
+
+    /**
+     * Jump to a mark. Book view at page-fit zoom lands exactly on the page (the whole page is already visible, so the
+     * mark is never used to push the page off-centre); in every other case the mark is brought to the middle.
+     */
+    fun locate(page: Int, r: RectF) {
+        if (doc == null || page < 0 || page >= docY.size) return
+        goToPage(page)
+        if (mode == ViewMode.BOOK && zoom <= 1.05f) return
+        showRect(page, r, 1f)
     }
 
     fun showRect(page: Int, r: RectF, minZoom: Float = 1.5f) {

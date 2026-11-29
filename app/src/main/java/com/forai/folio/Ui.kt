@@ -92,6 +92,7 @@ enum class Ic {
 
 /** Simple geometric icons drawn on a 24x24 grid. */
 class IconDrawable(val ic: Ic, var color: Int) : Drawable() {
+    var badge = false
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
 
@@ -106,6 +107,11 @@ class IconDrawable(val ic: Ic, var color: Int) : Drawable() {
         p.strokeJoin = Paint.Join.ROUND
         p.color = color
         paintIcon(c)
+        if (badge) {
+            p.style = Paint.Style.FILL
+            p.color = 0xFFFF5252.toInt()
+            c.drawCircle(19.5f, 4.5f, 3.6f, p)
+        }
         c.restore()
     }
 
@@ -216,9 +222,9 @@ class IconDrawable(val ic: Ic, var color: Int) : Drawable() {
                 dot(c, 12f, 19f, 2f)
             }
             Ic.SAVE -> {
-                line(c, 12f, 4f, 12f, 15f)
-                poly(c, false, 7f, 10f, 12f, 15f, 17f, 10f)
-                line(c, 5f, 20f, 19f, 20f)
+                poly(c, true, 4f, 4f, 16f, 4f, 20f, 8f, 20f, 20f, 4f, 20f)
+                poly(c, false, 8f, 4f, 8f, 9f, 15f, 9f, 15f, 4f)
+                poly(c, false, 7f, 20f, 7f, 14f, 17f, 14f, 17f, 20f)
             }
             Ic.CLOSE -> {
                 line(c, 6f, 6f, 18f, 18f)

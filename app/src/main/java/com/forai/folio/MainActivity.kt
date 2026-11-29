@@ -55,7 +55,10 @@ import kotlin.math.min
 
 class MainActivity : Activity(), PdfView.Host, PageOps {
     private lateinit var ui: Ui
-    private lateinit var root: LinearLayout
+    private lateinit var root: FrameLayout
+    private lateinit var topStack: LinearLayout
+    private lateinit var floatRow: FrameLayout
+    private lateinit var bottomWrap: LinearLayout
     private lateinit var pdf: PdfView
     private lateinit var home: ScrollView
     private lateinit var topBar: LinearLayout
@@ -101,6 +104,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         const val REQ_COPY = 3
         const val REQ_EXTRACT = 4
         const val REQ_IMAGE = 5
+        const val REQ_SAVEAS = 6
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -197,10 +201,11 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     private fun buildUi() {
         toolButtons.clear()
-        root = LinearLayout(this)
-        root.orientation = LinearLayout.VERTICAL
+        root = FrameLayout(this)
         root.setBackgroundColor(ui.bar)
-        applyInsets(root)
+        applyInsets(root, includeIme = false)
+        topStack = LinearLayout(this)
+        topStack.orientation = LinearLayout.VERTICAL
 
         // top bar
         topBar = LinearLayout(this)
@@ -217,12 +222,13 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         topBar.addView(undoBtn)
         topBar.addView(redoBtn)
         topBar.addView(ui.icon(Ic.SEARCH) { toggleSearch() })
-        saveBtn = ui.icon(Ic.SAVE) { saveInPlace(null) }
+        saveBtn = ui.icon(Ic.SAVE)
+        saveBtn.setOnClickListener { showSaveMenu(saveBtn) }
         topBar.addView(saveBtn)
         val moreBtn = ui.icon(Ic.MORE)
         moreBtn.setOnClickListener { showMenu(moreBtn) }
         topBar.addView(moreBtn)
-        root.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(56)))
+        topStack.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(56)))
 
         // search bar
         searchBar = LinearLayout(this)
@@ -246,10 +252,11 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         searchBar.addView(ui.icon(Ic.UP, ui.text, 40) { stepHit(-1) })
         searchBar.addView(ui.icon(Ic.DOWN, ui.text, 40) { stepHit(1) })
         searchBar.addView(ui.icon(Ic.CLOSE, ui.text, 40) { closeSearch() })
-        root.addView(searchBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(48)))
+        topStack.addView(searchBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(48)))
 
         // document area
         val area = FrameLayout(this)
+        floatRow = FrameLayout(this)
         pdf = PdfView(this)
         pdf.host = this
         pdf.night = Prefs.night
@@ -262,7 +269,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         pageLabel.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(6))
         pageLabel.background = ui.rounded(0xCC20232B.toInt(), 16)
         pageLabel.setOnClickListener { goToPageDialog() }
-        area.addView(pageLabel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).also {
+        floatRow.addView(pageLabel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).also {
             it.leftMargin = ui.dp(12)
             it.bottomMargin = ui.dp(12)
         })
@@ -283,7 +290,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         selBar.addView(barBtn(Ic.UNDERLINE) { markup(Kind.UNDERLINE) })
         selBar.addView(barBtn(Ic.STRIKE) { markup(Kind.STRIKE) })
         selBar.addView(barBtn(Ic.CLOSE) { pdf.clearTextSelection() })
-        area.addView(selBar, floatingParams())
+        floatRow.addView(selBar, floatingParams())
 
         annotBar = floatingBar()
         annotBar.addView(barBtn(Ic.STYLE) { pdf.selected?.let { openStyle(it) } })
@@ -291,8 +298,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         annotBar.addView(barBtn(Ic.EDIT) { pdf.selected?.let { onEditText(it) } })
         annotBar.addView(barBtn(Ic.COPY) { duplicateSelected() })
         annotBar.addView(barBtn(Ic.CHECK) { pdf.select(null) })
-        area.addView(annotBar, floatingParams())
-        root.addView(area, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        floatRow.addView(annotBar, floatingParams())
+        root.addView(area, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         // bottom: properties + tools
         bottom = LinearLayout(this)
@@ -343,7 +350,14 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         hs.isHorizontalScrollBarEnabled = false
         hs.addView(tools)
         bottom.addView(hs, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(52)))
-        root.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // The bars float over the page instead of squeezing it, so showing or hiding them never resizes or reloads the document.
+        bottomWrap = LinearLayout(this)
+        bottomWrap.orientation = LinearLayout.VERTICAL
+        bottomWrap.addView(floatRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        bottomWrap.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(topStack, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        root.addView(bottomWrap, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        pdf.setInsets(ui.dp(56), ui.dp(60 + 52))
 
         widthSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
@@ -384,7 +398,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         return l
     }
 
-    private fun floatingParams() = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).also { it.bottomMargin = ui.dp(60) }
+    private fun floatingParams() = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).also { it.bottomMargin = ui.dp(10) }
 
     private fun barBtn(ic: Ic, on: () -> Unit) = ui.icon(ic, ui.text, 44, on)
 
@@ -393,7 +407,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         sv.setBackgroundColor(ui.bg)
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(ui.dp(24), ui.dp(48), ui.dp(24), ui.dp(24))
+        col.setPadding(ui.dp(24), ui.dp(48 + 56), ui.dp(24), ui.dp(24))
         col.addView(ui.label("Folio", 34f, ui.text, true))
         val sub = ui.label("Read, mark up, sign and organise PDFs. Everything stays on your device.", 15f, ui.sub)
         sub.setPadding(0, ui.dp(6), 0, ui.dp(24))
@@ -443,6 +457,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         pdf.visibility = View.INVISIBLE
         pageLabel.visibility = View.GONE
         bottom.visibility = View.GONE
+        setChrome(true, false)
         titleView.text = "Folio"
         undoBtn.visibility = View.GONE
         redoBtn.visibility = View.GONE
@@ -457,6 +472,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         undoBtn.visibility = View.VISIBLE
         redoBtn.visibility = View.VISIBLE
         saveBtn.visibility = View.VISIBLE
+        setChrome(true, false)
         titleView.text = docName
         pdf.setDocument(d, store, page)
         pageLabel.text = "${page + 1} / ${d.pageCount}"
@@ -506,6 +522,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             REQ_COPY -> writeCopy(uri)
             REQ_EXTRACT -> writeExtract(uri)
             REQ_IMAGE -> addImage(uri)
+            REQ_SAVEAS -> writeSaveAs(uri)
         }
     }
 
@@ -590,6 +607,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         Prefs.addRecent(uri.toString(), docName)
         if (Prefs.keepAwake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         showDoc(d, Prefs.lastPage(uri.toString()))
+        refreshSaveBadge()
         if (d.readOnly) toast("This PDF's permissions don't allow editing. You can still read it.")
     }
 
@@ -604,6 +622,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                 srcUri?.let { draftFile(it).delete() }
                 store.dirty = false
                 structDirty = false
+                refreshSaveBadge()
                 then()
             }
             .setNeutralButton("Cancel", null).show()
@@ -627,6 +646,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun onStoreChanged() {
         updateUndoRedo()
         refreshMarks()
+        refreshSaveBadge()
         pdf.refresh()
         val s = pdf.selected
         if (s != null && !store.list.contains(s)) pdf.select(null)
@@ -668,6 +688,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun markSaved() {
         store.dirty = false
         structDirty = false
+        refreshSaveBadge()
         srcUri?.let { draftFile(it).delete() }
         toast("Saved")
     }
@@ -716,6 +737,68 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         }
     }
 
+    private fun showSaveMenu(anchor: View) {
+        if (doc == null) return
+        val m = PopupMenu(this, anchor)
+        m.menu.add(0, 1, 0, "Save")
+        m.menu.add(0, 2, 0, "Save as new…")
+        m.menu.add(0, 3, 0, "Save a copy…")
+        m.setOnMenuItemClickListener {
+            when (it.itemId) {
+                1 -> saveInPlace(null)
+                2 -> createDoc(REQ_SAVEAS, safeName().removeSuffix(".pdf") + "-new.pdf")
+                3 -> copyDialog()
+            }
+            true
+        }
+        m.show()
+    }
+
+    /** Save as new: writes a new file and keeps working on that one from now on. */
+    private fun writeSaveAs(uri: Uri) {
+        val d = doc ?: return
+        try {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (_: Exception) {
+        }
+        val busy = busyDialog(this, ui, "Saving…")
+        val list = ArrayList(store.list)
+        Bg.io.execute {
+            var err: Throwable? = null
+            val tmp = File(cacheDir, "new_${System.nanoTime()}.pdf")
+            try {
+                d.export(list, false, null, tmp)
+                if (tmp.length() < 64) throw IOException("The saved file came out empty")
+                val out = contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Cannot write to this location")
+                out.use { o -> tmp.inputStream().use { it.copyTo(o) } }
+            } catch (t: Throwable) {
+                err = t
+            }
+            tmp.delete()
+            Bg.ui.post {
+                busy.dismiss()
+                if (err != null) error("Couldn't save the new file", err) else {
+                    srcUri?.let { draftFile(it).delete() }
+                    srcUri = uri
+                    docName = queryName(uri) ?: docName
+                    titleView.text = docName
+                    Prefs.addRecent(uri.toString(), docName)
+                    store.dirty = false
+                    structDirty = false
+                    refreshSaveBadge()
+                    toast("Saved as $docName")
+                }
+            }
+        }
+    }
+
+    private fun refreshSaveBadge() {
+        (saveBtn.drawable as? IconDrawable)?.let {
+            it.badge = doc != null && isDirty()
+            it.invalidateSelf()
+        }
+    }
+
     private fun copyDialog() {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
@@ -744,6 +827,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
         i.addCategory(Intent.CATEGORY_OPENABLE)
         i.type = "application/pdf"
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         i.putExtra(Intent.EXTRA_TITLE, name)
         try {
             @Suppress("DEPRECATION")
@@ -1015,6 +1099,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     private fun setTool(t: Tool) {
         if (t != Tool.VIEW && !canEdit()) return
+        if (t != Tool.VIEW && !chrome) setChrome(true)
         pdf.tool = t
         for ((k, b) in toolButtons) {
             val on = k == t || (k == Tool.RECT && t in listOf(Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW))
@@ -1138,12 +1223,24 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         pdf.flash(a)
     }
 
-    override fun onTapEmpty() {
-        chrome = !chrome
-        val v = if (chrome) View.VISIBLE else View.GONE
-        topBar.visibility = v
-        bottom.visibility = v
-        if (!chrome) searchBar.visibility = View.GONE
+    override fun onTapEmpty() = setChrome(!chrome)
+
+    private fun setChrome(show: Boolean, animate: Boolean = true) {
+        chrome = show
+        val ty = if (show) 0f else -topStack.height.toFloat()
+        val by = if (show) 0f else bottom.height.toFloat()
+        val al = if (show) 1f else 0f
+        if (animate) {
+            topStack.animate().translationY(ty).alpha(al).setDuration(170).start()
+            bottom.animate().translationY(by).alpha(al).setDuration(170).start()
+        } else {
+            topStack.animate().cancel()
+            bottom.animate().cancel()
+            topStack.translationY = ty
+            topStack.alpha = al
+            bottom.translationY = by
+            bottom.alpha = al
+        }
     }
 
     override fun onTextSelection(sel: TextSel?) {
@@ -1421,6 +1518,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                 busy.dismiss()
                 if (err != null) error("Couldn't update the field", err) else {
                     structDirty = true
+                    refreshSaveBadge()
                     pdf.clearCaches()
                     pdf.refresh()
                 }
@@ -1489,6 +1587,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                     toast("Password required")
                 } else if (err != null) error("Couldn't complete that", err) else {
                     structDirty = true
+                    refreshSaveBadge()
                     srcUri?.let { draftFile(it).delete() }
                     after()
                     pdf.clearCaches()

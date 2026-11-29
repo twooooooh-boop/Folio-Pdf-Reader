@@ -34,14 +34,15 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Pads [v] so its content stays clear of the system bars (apps targeting a recent SDK draw edge to edge). */
-fun applyInsets(v: View, extraTop: Int = 0, extraBottom: Int = 0) {
+fun applyInsets(v: View, extraTop: Int = 0, extraBottom: Int = 0, includeIme: Boolean = true) {
     v.setOnApplyWindowInsetsListener { view, ins ->
         val t: Int
         val b: Int
         val l: Int
         val r: Int
         if (Build.VERSION.SDK_INT >= 30) {
-            val i = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+            val mask = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or (if (includeIme) WindowInsets.Type.ime() else 0)
+            val i = ins.getInsets(mask)
             t = i.top; b = i.bottom; l = i.left; r = i.right
         } else {
             @Suppress("DEPRECATION")

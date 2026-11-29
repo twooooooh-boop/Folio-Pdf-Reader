@@ -109,6 +109,8 @@ class PdfView(ctx: Context) : View(ctx) {
         private set
     var mode = ViewMode.SCROLL
         private set
+    private var insetTop = 0f
+    private var insetBottom = 0f
     private var flashAnnot: Annot? = null
     private var flashStart = 0L
 
@@ -242,8 +244,9 @@ class PdfView(ctx: Context) : View(ctx) {
             val ch = totalH * ppp
             val minX = if (cw <= width) panX.toInt() else (width - cw).toInt()
             val maxX = if (cw <= width) panX.toInt() else 0
-            val minY = if (ch <= height) 0 else (height - ch).toInt()
-            flinger.fling(panX.toInt(), panY.toInt(), vx.toInt(), vy.toInt(), minX, maxX, minY, 0)
+            val maxY = insetTop.toInt()
+            val minY = min((height - insetBottom - ch).toInt(), maxY)
+            flinger.fling(panX.toInt(), panY.toInt(), vx.toInt(), vy.toInt(), minX, maxX, minY, maxY)
             postInvalidateOnAnimation()
             return true
         }
@@ -292,7 +295,7 @@ class PdfView(ctx: Context) : View(ctx) {
         flinger.forceFinished(true)
         panAnim?.cancel()
         if (mode == ViewMode.BOOK) panX = width / 2f - (p + 0.5f) * slotW * ppp
-        else panY = -(docY[p] - GAP / 2) * ppp
+        else panY = insetTop - (docY[p] - GAP / 2) * ppp
         clamp()
         invalidate()
     }
@@ -305,6 +308,16 @@ class PdfView(ctx: Context) : View(ctx) {
         val cx = (docX(page) + r.centerX()) * ppp
         panX = width / 2f - cx
         clamp()
+        invalidate()
+    }
+
+    /** Space (px) permanently reserved for the bars that float over the page, so showing or hiding them never moves or resizes the page. */
+    fun setInsets(top: Int, bottom: Int) {
+        insetTop = top.toFloat()
+        insetBottom = bottom.toFloat()
+        val keep = currentPage
+        relayout()
+        if (mode == ViewMode.BOOK) goToPage(keep)
         invalidate()
     }
 
@@ -415,7 +428,7 @@ class PdfView(ctx: Context) : View(ctx) {
             }
             contentW = n * slotW
             totalH = mh + 2 * GAP
-            fit = if (width > 0 && height > 0) min(width / slotW, height / totalH) else 1f
+            fit = if (width > 0 && height > 0) min(width / slotW, max(height - insetTop - insetBottom, 1f) / totalH) else 1f
         } else {
             var y = GAP
             for (i in 0 until n) {
@@ -434,9 +447,11 @@ class PdfView(ctx: Context) : View(ctx) {
         super.onSizeChanged(w, h, ow, oh)
         val oldFit = fit
         val keep = currentPage
-        cache.evictAll()
-        pending.clear()
         relayout()
+        if (oldFit <= 0f || abs(fit - oldFit) > oldFit * 0.002f) {
+            cache.evictAll()
+            pending.clear()
+        }
         if (mode == ViewMode.BOOK) goToPage(keep)
         else {
             if (oldFit > 0f && ow > 0) panY *= fit / oldFit
@@ -448,7 +463,9 @@ class PdfView(ctx: Context) : View(ctx) {
         val cw = contentW * ppp
         val ch = totalH * ppp
         panX = if (cw <= width) (width - cw) / 2f else panX.coerceIn(width - cw, 0f)
-        panY = if (ch <= height) (if (mode == ViewMode.BOOK) (height - ch) / 2f else 0f) else panY.coerceIn(height - ch, 0f)
+        val free = height - insetTop - insetBottom
+        panY = if (ch <= free) (if (mode == ViewMode.BOOK) insetTop + (free - ch) / 2f else insetTop)
+        else panY.coerceIn(height - insetBottom - ch, insetTop)
     }
 
     private fun zoomAt(nzIn: Float, fx: Float, fy: Float) {
@@ -714,7 +731,8 @@ class PdfView(ctx: Context) : View(ctx) {
         val now = System.currentTimeMillis()
         if (now > thumbUntil && !scrub) return
         val th = max(dp(44f), height * height / ch)
-        val y = (-panY) / (ch - height) * (height - th)
+        val range = max(ch + insetTop + insetBottom - height, 1f)
+        val y = (insetTop - panY) / range * (height - th)
         fill.color = if (scrub) 0xFF3D7BFF.toInt() else 0x99606670.toInt()
         c.drawRoundRect(width - dp(8f), y, width - dp(3f), y + th, dp(3f), dp(3f), fill)
         postInvalidateDelayed(200)
@@ -832,7 +850,7 @@ class PdfView(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                 val th = max(dp(44f), height * height / ch)
                 val f = ((e.y - th / 2) / (height - th)).coerceIn(0f, 1f)
-                panY = -f * (ch - height)
+                panY = insetTop - f * max(ch + insetTop + insetBottom - height, 1f)
                 clamp()
                 showThumb()
                 invalidate()

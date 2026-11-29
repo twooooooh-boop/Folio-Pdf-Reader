@@ -9,7 +9,7 @@ Android Studio: open this folder and run. GitHub Actions: push to `main`; `.gith
 ## What it does
 
 - Two reading modes: scroll (continuous) and book view (one page at a time, swipe sideways). Toggle with the book icon left of the page slider.
-- Page slider above the tools: drag to travel; coloured dots mark pages that hold drawings, markup, text, notes, pictures or shapes. Tap a dot for a preview panel of what is on that page, with Locate (jump to it) and Close.
+- Page slider above the tools: pinch or double-tap to zoom it for long documents (page numbers appear as you zoom; two fingers pan it); drag to travel; coloured dots mark pages that hold drawings, markup, text, notes, pictures or shapes. Tap a dot for a preview panel of what is on that page, with Locate (jump to it) and Close.
 - Smooth continuous reading: tiled rendering, pinch / double-tap zoom, fling, fast scroller, night mode, remembers your page.
 - Text selection (long-press, drag), copy, search with highlighted results, contents (outline), tappable links.
 - Marks: pen, highlighter, highlight (4 colours) / underline / strike-through of selected text, rectangle, oval, line, arrow, text box, sticky note, pictures, signature, eraser.
@@ -18,7 +18,7 @@ Android Studio: open this folder and run. GitHub Actions: push to `main`; `.gith
 - Marks are saved as real PDF annotations (with appearance streams), so other PDF apps show them. Reopening a file saved by Folio makes the marks editable again.
 - Form filling (text, checkbox, radio, dropdown / list).
 - Pages: thumbnails, rotate, delete, reorder, insert blank, add pages from another PDF, extract pages to a new file.
-- Save, save a copy, flatten, password-protect (AES-256), share, print.
+- Save (floppy icon with an unsaved-changes dot), save as new (switches to the new file), save a copy, flatten, password-protect (AES-256), share, print.
 - Password-protected PDFs open with a password prompt; PDFs whose permissions forbid editing are read-only.
 
 ## Layout

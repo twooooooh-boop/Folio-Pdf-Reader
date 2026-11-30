@@ -2,6 +2,8 @@ package com.forai.folio
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
@@ -12,7 +14,11 @@ import android.util.LruCache
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
 import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
@@ -72,6 +78,7 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
         private set
     var encrypted = false
         private set
+    val sourceSize: Long get() = src.length()
 
     private val textCache = LruCache<Int, PageText>(80)
     private val extraCache = HashMap<Int, PageExtras>()
@@ -437,6 +444,76 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
         pdd.numberOfPages - before
     }
 
+    /** Runs any direct page edit (crop, page numbers, watermark) and refreshes the rendering. */
+    fun editPages(block: (PDDocument, List<PageGeom>) -> Unit) = synchronized(plock) {
+        block(pdd, geoms)
+        rebuild()
+    }
+
+    class Info(val title: String, val author: String, val subject: String, val keywords: String)
+
+    fun info(): Info = synchronized(plock) {
+        val i = pdd.documentInformation
+        Info(i?.title ?: "", i?.author ?: "", i?.subject ?: "", i?.keywords ?: "")
+    }
+
+    fun setInfo(title: String, author: String, subject: String, keywords: String) = synchronized(plock) {
+        val i = pdd.documentInformation ?: PDDocumentInformation()
+        i.title = title.ifBlank { null }
+        i.author = author.ifBlank { null }
+        i.subject = subject.ifBlank { null }
+        i.keywords = keywords.ifBlank { null }
+        pdd.documentInformation = i
+    }
+
+    /**
+     * Permanently blacks out areas. Every page that has an area is drawn to a picture with the boxes painted
+     * solid black and replaces the original page, so the hidden text, pictures and drawings are really gone.
+     * Form fields are flattened and the document information is cleared too.
+     */
+    fun applyRedactions(items: Map<Int, List<RectF>>, dpi: Int) = synchronized(plock) {
+        var flattened = false
+        try {
+            val form = pdd.documentCatalog.acroForm
+            if (form != null) {
+                form.flatten()
+                flattened = true
+            }
+        } catch (_: Exception) {
+        }
+        if (flattened) rebuild()
+        val tree = pdd.pages
+        for ((pi, rects) in items) {
+            if (pi >= pageCount) continue
+            val g = geoms[pi]
+            val scale = min(dpi / 72f, 4600f / max(g.dispW, g.dispH))
+            val w = max((g.dispW * scale).toInt(), 1)
+            val h = max((g.dispH * scale).toInt(), 1)
+            val bmp = render(pi, scale, 0, 0, w, h) ?: throw IOException("Couldn't draw page ${pi + 1} for redaction")
+            val cv = Canvas(bmp)
+            val black = Paint()
+            black.color = Color.BLACK
+            for (r in rects) cv.drawRect(r.left * scale - 1f, r.top * scale - 1f, r.right * scale + 1f, r.bottom * scale + 1f, black)
+            val np = PDPage(PDRectangle(g.dispW, g.dispH))
+            val img = JPEGFactory.createFromImage(pdd, bmp, 0.88f)
+            val cs = PDPageContentStream(pdd, np)
+            try {
+                cs.drawImage(img, 0f, 0f, g.dispW, g.dispH)
+            } finally {
+                cs.close()
+            }
+            bmp.recycle()
+            tree.insertBefore(np, tree.get(pi))
+            tree.remove(pi + 1)
+        }
+        pdd.documentInformation = PDDocumentInformation()
+        try {
+            pdd.documentCatalog.metadata = null
+        } catch (_: Exception) {
+        }
+        rebuild()
+    }
+
     /** Runs a form edit (set values on fields) and refreshes the rendering. */
     fun editForm(block: () -> Unit) = synchronized(plock) {
         block()
@@ -456,7 +533,7 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
     // ---------------------------------------------------------------- export
 
     /** Writes the document with all annotations to [out]. Optionally flattens and/or encrypts. */
-    fun export(annots: List<Annot>, flatten: Boolean, password: String?, out: File) {
+    fun export(annots: List<Annot>, flatten: Boolean, password: String?, out: File, shrink: Boolean = false) {
         val t1 = File(dir, "exp1.pdf")
         synchronized(plock) {
             val added = AnnotPdf.write(pdd, annots)
@@ -467,6 +544,17 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
             }
         }
         var cur = t1
+        if (shrink) {
+            val ts = File(dir, "exp_s.pdf")
+            val d = PDDocument.load(cur)
+            try {
+                PageTools.shrinkImages(d, 1700, 0.62f)
+                d.save(ts)
+            } finally {
+                d.close()
+            }
+            if (ts.length() in 1 until cur.length()) cur = ts
+        }
         if (flatten) {
             val t2 = File(dir, "exp2.pdf")
             val d = PDDocument.load(cur)

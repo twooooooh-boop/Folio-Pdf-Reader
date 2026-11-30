@@ -6,7 +6,9 @@ import android.graphics.PointF
 import org.json.JSONArray
 import org.json.JSONObject
 
-class Recent(val uri: String, val name: String, val time: Long)
+class Recent(val uri: String, val name: String, val time: Long, val pages: Int = 0)
+
+class Bookmark(var page: Int, var name: String)
 
 object Prefs {
     private lateinit var sp: SharedPreferences
@@ -28,6 +30,14 @@ object Prefs {
     fun width(key: String, def: Float) = sp.getFloat("w_$key", def)
     fun setWidth(key: String, v: Float) = sp.edit().putFloat("w_$key", v).apply()
 
+    var author: String
+        get() = sp.getString("author", "") ?: ""
+        set(v) = sp.edit().putString("author", v).apply()
+
+    var rememberPage: Boolean
+        get() = sp.getBoolean("rememberPage", true)
+        set(v) = sp.edit().putBoolean("rememberPage", v).apply()
+
     var viewMode: String
         get() = sp.getString("mode", "SCROLL") ?: "SCROLL"
         set(v) = sp.edit().putString("mode", v).apply()
@@ -45,7 +55,7 @@ object Prefs {
             val a = JSONArray(sp.getString("recents", "[]"))
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
-                out.add(Recent(o.getString("u"), o.getString("n"), o.getLong("t")))
+                out.add(Recent(o.getString("u"), o.getString("n"), o.getLong("t"), o.optInt("g", 0)))
             }
         } catch (_: Exception) {
         }
@@ -53,16 +63,42 @@ object Prefs {
     }
 
     fun addRecent(uri: String, name: String) {
+        val old = recents().firstOrNull { it.uri == uri }
         val list = recents().filter { it.uri != uri }.toMutableList()
-        list.add(0, Recent(uri, name, System.currentTimeMillis()))
+        list.add(0, Recent(uri, name, System.currentTimeMillis(), old?.pages ?: 0))
         saveRecents(list.take(12))
+    }
+
+    fun setRecentPages(uri: String, pages: Int) {
+        saveRecents(recents().map { if (it.uri == uri) Recent(it.uri, it.name, it.time, pages) else it })
+    }
+
+    fun clearRecents() = saveRecents(emptyList())
+
+    fun bookmarks(key: String): MutableList<Bookmark> {
+        val out = ArrayList<Bookmark>()
+        try {
+            val a = JSONArray(sp.getString("bm_" + key.hashCode(), "[]"))
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                out.add(Bookmark(o.getInt("p"), o.getString("n")))
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    fun setBookmarks(key: String, list: List<Bookmark>) {
+        val a = JSONArray()
+        for (b in list) a.put(JSONObject().put("p", b.page).put("n", b.name))
+        sp.edit().putString("bm_" + key.hashCode(), a.toString()).apply()
     }
 
     fun removeRecent(uri: String) = saveRecents(recents().filter { it.uri != uri })
 
     private fun saveRecents(l: List<Recent>) {
         val a = JSONArray()
-        for (r in l) a.put(JSONObject().put("u", r.uri).put("n", r.name).put("t", r.time))
+        for (r in l) a.put(JSONObject().put("u", r.uri).put("n", r.name).put("t", r.time).put("g", r.pages))
         sp.edit().putString("recents", a.toString()).apply()
     }
 

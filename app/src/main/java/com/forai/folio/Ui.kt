@@ -87,12 +87,13 @@ class Ui(val ctx: Context) {
 enum class Ic {
     SELECT, PEN, MARKER, ERASER, RECT, OVAL, LINE, ARROW, TEXT, NOTE, SIGN, UNDO, REDO, SEARCH, PAGES, LIST,
     MORE, SAVE, CLOSE, UP, DOWN, OPEN, MOON, COPY, TRASH, ROTATE, EXTRACT, PLUS, CHECK, UNDERLINE, STRIKE, EDIT,
-    IMAGE, STYLE, ALIGN_L, ALIGN_C, ALIGN_R, BOOK, SCROLL, STAMP, SCAN, CAMERA, CROP, WAND
+    IMAGE, STYLE, ALIGN_L, ALIGN_C, ALIGN_R, BOOK, SCROLL, STAMP, SCAN, CAMERA, CROP, WAND, REDACT, BOOKMARK, SETTINGS
 }
 
 /** Simple geometric icons drawn on a 24x24 grid. */
 class IconDrawable(val ic: Ic, var color: Int) : Drawable() {
     var badge = false
+    var filled = false
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
 
@@ -303,6 +304,30 @@ class IconDrawable(val ic: Ic, var color: Int) : Drawable() {
                 line(c, 9.5f, 8f, 14.5f, 8f)
                 line(c, 9.5f, 12f, 14.5f, 12f)
                 line(c, 9.5f, 16f, 12.5f, 16f)
+            }
+            Ic.REDACT -> {
+                line(c, 4f, 6.5f, 20f, 6.5f)
+                p.style = Paint.Style.FILL
+                c.drawRoundRect(RectF(4f, 10.5f, 20f, 15.5f), 1.2f, 1.2f, p)
+                p.style = Paint.Style.STROKE
+                line(c, 4f, 19.5f, 13f, 19.5f)
+            }
+            Ic.BOOKMARK -> {
+                if (filled) p.style = Paint.Style.FILL_AND_STROKE
+                poly(c, true, 7f, 3.5f, 17f, 3.5f, 17f, 20.5f, 12f, 16.5f, 7f, 20.5f)
+                p.style = Paint.Style.STROKE
+            }
+            Ic.SETTINGS -> {
+                c.drawCircle(12f, 12f, 6.2f, p)
+                c.drawCircle(12f, 12f, 2.6f, p)
+                for (k in 0 until 8) {
+                    val a = Math.toRadians(k * 45.0)
+                    val x1 = 12f + 6.2f * Math.cos(a).toFloat()
+                    val y1 = 12f + 6.2f * Math.sin(a).toFloat()
+                    val x2 = 12f + 9.4f * Math.cos(a).toFloat()
+                    val y2 = 12f + 9.4f * Math.sin(a).toFloat()
+                    line(c, x1, y1, x2, y2)
+                }
             }
             Ic.STAMP -> {
                 poly(c, true, 10f, 3.5f, 14f, 3.5f, 14f, 10f, 17.5f, 10f, 17.5f, 14f, 6.5f, 14f, 6.5f, 10f, 10f, 10f)

@@ -79,6 +79,12 @@ class PageGeom(val llx: Float, val lly: Float, val w: Float, val h: Float, val r
 object AnnotPdf {
     const val NM = "folio-"
 
+    private fun pdfDate(): String {
+        val f = java.text.SimpleDateFormat("yyyyMMddHHmmss", java.util.Locale.US)
+        f.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return "D:" + f.format(java.util.Date()) + "Z"
+    }
+
     private fun arr(vararg f: Float): COSArray {
         val a = COSArray()
         for (v in f) a.add(COSFloat(v))
@@ -216,6 +222,9 @@ object AnnotPdf {
         d.setFloat("CA", a.alpha)
         d.setInt("F", 4)
         d.setString("NM", NM + a.id)
+        d.setString("M", pdfDate())
+        val author = Prefs.author
+        if (author.isNotBlank()) d.setString("T", author)
         d.setName("FolioKind", a.kind.name)
         d.setFloat("FolioW", a.width)
         d.setFloat("FolioFont", a.fontSize)
@@ -282,10 +291,11 @@ object AnnotPdf {
                 })
                 return d
             }
-            Kind.HIGHLIGHT, Kind.UNDERLINE, Kind.STRIKE -> {
+            Kind.HIGHLIGHT, Kind.UNDERLINE, Kind.STRIKE, Kind.REDACT -> {
                 val sub = when (a.kind) {
                     Kind.HIGHLIGHT -> "Highlight"
                     Kind.UNDERLINE -> "Underline"
+                    Kind.REDACT -> "Redact"
                     else -> "StrikeOut"
                 }
                 val d = base(sub, a, ur)
@@ -300,7 +310,20 @@ object AnnotPdf {
                 }
                 d.setItem("QuadPoints", quads)
                 d.setItem("AP", ap(pdd, box) { cs, _ ->
-                    if (a.kind == Kind.HIGHLIGHT) {
+                    if (a.kind == Kind.REDACT) {
+                        val gs = PDExtendedGraphicsState()
+                        gs.setNonStrokingAlphaConstant(0.28f)
+                        gs.setStrokingAlphaConstant(1f)
+                        cs.setGraphicsStateParameters(gs)
+                        cs.setNonStrokingColor(211, 47, 47)
+                        cs.setStrokingColor(211, 47, 47)
+                        cs.setLineWidth(1.2f)
+                        for (r in a.rects) {
+                            val gr = g.userRect(r)
+                            cs.addRect(gr.left, gr.top, gr.width(), gr.height())
+                            cs.fillAndStroke()
+                        }
+                    } else if (a.kind == Kind.HIGHLIGHT) {
                         cs.setGraphicsStateParameters(gstate(1f, true))
                         cs.setNonStrokingColor(cr, cg, cb)
                         for (r in a.rects) {
@@ -622,7 +645,7 @@ object AnnotPdf {
                     a.strokes.add(s)
                 }
             }
-            Kind.HIGHLIGHT, Kind.UNDERLINE, Kind.STRIKE -> {
+            Kind.HIGHLIGHT, Kind.UNDERLINE, Kind.STRIKE, Kind.REDACT -> {
                 val q = nums(d.getDictionaryObject("QuadPoints"))
                 var j = 0
                 while (j + 7 < q.size) {

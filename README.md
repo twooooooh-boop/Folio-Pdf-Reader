@@ -15,6 +15,9 @@ Android Studio: open this folder and run. GitHub Actions: push to `main`; `.gith
 - Marks: pen, highlighter, highlight (4 colours) / underline / strike-through of selected text, rectangle, oval, line, arrow, text box, sticky note, pictures, signature, eraser.
 - Stamps for forms and reviews: check marks, crosses, dots, rings, rubber stamps (Approved, Draft, Confidential and more), today's date, your own initials and custom text stamps. Pick one, then tap the page as often as you like.
 - Scan to PDF: photograph pages or pick photos; Folio finds the page edges, straightens and cleans each page (original, auto, grey, black and white), then saves a new PDF or adds the pages to the open document.
+- Real redaction: mark areas with the redact tool, from selected text, or "Redact all" on search results; Apply blacks them out for good (the page becomes a picture, so the hidden text is truly gone), flattens forms and clears the document info.
+- Bookmarks (flags on the page slider), recent files with thumbnails, settings, and a crash report you can share.
+- Page tools (More tools): crop pages, page numbers, watermark, export pages as pictures, document info; "Reduce file size" when saving a copy.
 - Everything stays editable: text boxes (font, bold, italic, alignment, size, colour, background, border, corners), shapes (line colour and thickness, fill, opacity, dashed / dotted, corner radius, arrowheads), pictures (move, resize, opacity).
 - Select tool: move, resize, recolor, duplicate, delete; unlimited undo / redo.
 - Marks are saved as real PDF annotations (with appearance streams), so other PDF apps show them. Reopening a file saved by Folio makes the marks editable again.

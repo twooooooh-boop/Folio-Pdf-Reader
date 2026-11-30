@@ -17,6 +17,7 @@ object Bg {
 class FolioApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        Crash.install(this)
         PDFBoxResourceLoader.init(this)
         Prefs.init(this)
         // Work files from earlier sessions are never needed again.

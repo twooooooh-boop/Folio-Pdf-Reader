@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.provider.DocumentsContract
+import java.io.FileOutputStream
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
@@ -77,6 +79,14 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private lateinit var pageLabel: TextView
     private lateinit var scrubber: PageScrubber
     private lateinit var stampBar: TextView
+    private lateinit var redactBar: TextView
+    private lateinit var redactAllBtn: TextView
+    private lateinit var bmBtn: ImageView
+    private var bookmarks: MutableList<Bookmark> = ArrayList()
+    private var exportAll = false
+    private var exportPng = false
+    private var exportDpi = 150
+    private var copyShrink = false
     private var stampDef: Stamps.Def? = null
     private lateinit var modeBtn: ImageView
     private lateinit var selBar: LinearLayout
@@ -108,6 +118,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         const val REQ_IMAGE = 5
         const val REQ_SAVEAS = 6
         const val REQ_SCAN = 7
+        const val REQ_TREE = 8
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -124,6 +135,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             }
         }
         handleIntent(intent)
+        showCrashIfAny()
     }
 
     override fun onNewIntent(i: Intent) {
@@ -132,7 +144,14 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     }
 
     private fun handleIntent(i: Intent?) {
-        val u = i?.data ?: return
+        if (i == null) return
+        if (i.action == Intent.ACTION_SEND) {
+            @Suppress("DEPRECATION")
+            val s = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            if (s != null) open(s)
+            return
+        }
+        val u = i.data ?: return
         if (i.action == Intent.ACTION_VIEW) open(u)
     }
 
@@ -196,6 +215,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     private fun error(title: String, t: Throwable?) {
         if (isFinishing) return
+        Crash.note(title, t)
         val msg = t?.message ?: t?.javaClass?.simpleName ?: "Unknown error"
         AlertDialog.Builder(this).setTitle(title).setMessage(msg).setPositiveButton("OK", null).show()
     }
@@ -252,6 +272,11 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         searchCount = ui.label("", 13f, ui.sub)
         searchCount.setPadding(ui.dp(6), 0, ui.dp(6), 0)
         searchBar.addView(searchCount)
+        redactAllBtn = ui.label("Redact all", 12f, ui.accent, true)
+        redactAllBtn.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
+        redactAllBtn.visibility = View.GONE
+        redactAllBtn.setOnClickListener { redactAllHits() }
+        searchBar.addView(redactAllBtn)
         searchBar.addView(ui.icon(Ic.UP, ui.text, 40) { stepHit(-1) })
         searchBar.addView(ui.icon(Ic.DOWN, ui.text, 40) { stepHit(1) })
         searchBar.addView(ui.icon(Ic.CLOSE, ui.text, 40) { closeSearch() })
@@ -292,6 +317,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         }
         selBar.addView(barBtn(Ic.UNDERLINE) { markup(Kind.UNDERLINE) })
         selBar.addView(barBtn(Ic.STRIKE) { markup(Kind.STRIKE) })
+        selBar.addView(barBtn(Ic.REDACT) { redactSelection() })
         selBar.addView(barBtn(Ic.CLOSE) { pdf.clearTextSelection() })
         stampBar = ui.label("", 13f, Color.WHITE, true)
         stampBar.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10))
@@ -299,6 +325,15 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         stampBar.visibility = View.GONE
         stampBar.setOnClickListener { openStamps() }
         floatRow.addView(stampBar, floatingParams())
+        redactBar = ui.label("", 13f, Color.WHITE, true)
+        redactBar.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
+        redactBar.background = ui.rounded(0xF0B71C1C.toInt(), 22)
+        redactBar.visibility = View.GONE
+        redactBar.setOnClickListener { redactDialog() }
+        floatRow.addView(redactBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).also {
+            it.rightMargin = ui.dp(12)
+            it.bottomMargin = ui.dp(10)
+        })
         floatRow.addView(selBar, floatingParams())
 
         annotBar = floatingBar()
@@ -324,6 +359,13 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         scrubber.onSeek = { pdf.goToPage(it) }
         scrubber.onMarkTap = { openMarks(listOf(it)) }
         sRow.addView(scrubber, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bmBtn = ui.icon(Ic.BOOKMARK)
+        bmBtn.setOnClickListener { toggleBookmark() }
+        bmBtn.setOnLongClickListener {
+            showBookmarks()
+            true
+        }
+        sRow.addView(bmBtn)
         bottom.addView(sRow)
         updateModeIcon()
 
@@ -358,6 +400,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         toolButtons[Tool.STAMP] = stampBtn
         tools.addView(stampBtn, toolLp())
         addTool(tools, Tool.ERASER, Ic.ERASER)
+        addTool(tools, Tool.REDACT, Ic.REDACT)
         val hs = android.widget.HorizontalScrollView(this)
         hs.isHorizontalScrollBarEnabled = false
         hs.addView(tools)
@@ -435,11 +478,29 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                 val row = LinearLayout(this)
                 row.gravity = Gravity.CENTER_VERTICAL
                 row.background = ui.ripple(ui.rounded(ui.bar, 12))
-                row.setPadding(ui.dp(16), ui.dp(4), ui.dp(4), ui.dp(4))
-                val t = ui.label(r.name, 15f, ui.text)
+                row.setPadding(ui.dp(10), ui.dp(8), ui.dp(4), ui.dp(8))
+                val thumb = ImageView(this)
+                thumb.scaleType = ImageView.ScaleType.CENTER_CROP
+                thumb.background = ui.rounded(ui.chip, 8, 1, ui.line)
+                thumb.clipToOutline = true
+                thumb.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+                val tf = File(filesDir, "thumbs/" + r.uri.hashCode() + ".jpg")
+                if (tf.exists()) {
+                    try {
+                        thumb.setImageBitmap(android.graphics.BitmapFactory.decodeFile(tf.path))
+                    } catch (_: Throwable) {
+                    }
+                }
+                row.addView(thumb, LinearLayout.LayoutParams(ui.dp(46), ui.dp(60)).also { it.rightMargin = ui.dp(12) })
+                val tcol = LinearLayout(this)
+                tcol.orientation = LinearLayout.VERTICAL
+                val t = ui.label(r.name, 15f, ui.text, true)
                 t.maxLines = 1
                 t.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-                row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                tcol.addView(t)
+                val ago = android.text.format.DateUtils.getRelativeTimeSpanString(r.time, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)
+                tcol.addView(ui.label((if (r.pages > 0) "${r.pages} page${if (r.pages == 1) "" else "s"} · " else "") + ago, 12f, ui.sub))
+                row.addView(tcol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 row.addView(ui.icon(Ic.CLOSE, ui.sub, 40) {
                     Prefs.removeRecent(r.uri)
                     if (doc == null) {
@@ -492,6 +553,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         scrubber.count = d.pageCount
         scrubber.current = page
         refreshMarks()
+        refreshRedactBar()
+        updateBookmarkUi()
         updateUndoRedo()
         setTool(Tool.VIEW)
     }
@@ -536,6 +599,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             REQ_EXTRACT -> writeExtract(uri)
             REQ_IMAGE -> addImage(uri)
             REQ_SAVEAS -> writeSaveAs(uri)
+            REQ_TREE -> writeImages(uri)
             REQ_SCAN -> if (data?.getStringExtra("mode") == "append") mergeFrom(uri, null) else open(uri)
         }
     }
@@ -620,7 +684,10 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         closeSearch()
         Prefs.addRecent(uri.toString(), docName)
         if (Prefs.keepAwake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        showDoc(d, Prefs.lastPage(uri.toString()))
+        bookmarks = Prefs.bookmarks(uri.toString())
+        showDoc(d, if (Prefs.rememberPage) Prefs.lastPage(uri.toString()) else 0)
+        updateBookmarkUi()
+        makeThumb(d, uri.toString())
         refreshSaveBadge()
         if (d.readOnly) toast("This PDF's permissions don't allow editing. You can still read it.")
     }
@@ -659,6 +726,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     private fun onStoreChanged() {
         updateUndoRedo()
+        refreshRedactBar()
         refreshMarks()
         refreshSaveBadge()
         pdf.refresh()
@@ -797,6 +865,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                     docName = queryName(uri) ?: docName
                     titleView.text = docName
                     Prefs.addRecent(uri.toString(), docName)
+                    Prefs.setBookmarks(uri.toString(), bookmarks)
+                    makeThumb(d, uri.toString())
                     store.dirty = false
                     structDirty = false
                     refreshSaveBadge()
@@ -826,11 +896,16 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         pw.setTextColor(ui.text)
         pw.setSingleLine(true)
         pw.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        val shrink = CheckBox(this)
+        shrink.text = "Reduce file size (re-compress large pictures)"
+        shrink.setTextColor(ui.text)
         box.addView(flat)
+        box.addView(shrink)
         box.addView(pw)
         AlertDialog.Builder(this).setTitle("Save a copy").setView(box)
             .setPositiveButton("Choose location") { _, _ ->
                 copyFlatten = flat.isChecked
+                copyShrink = shrink.isChecked
                 copyPassword = pw.text.toString().ifEmpty { null }
                 pendingCopyFile = null
                 launchCopyPicker()
@@ -860,12 +935,15 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         val pre = pendingCopyFile
         val flat = copyFlatten
         val pw = copyPassword
+        val shrink = copyShrink
         pendingCopyFile = null
         Bg.io.execute {
             var err: Throwable? = null
+            var outSize = 0L
             val tmp = pre ?: File(cacheDir, "copy_${System.nanoTime()}.pdf")
             try {
-                if (pre == null) d.export(list, flat, pw, tmp)
+                if (pre == null) d.export(list, flat, pw, tmp, shrink)
+                outSize = tmp.length()
                 val out = contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Cannot write to this location")
                 out.use { o -> tmp.inputStream().use { it.copyTo(o) } }
             } catch (t: Throwable) {
@@ -875,7 +953,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             Bg.ui.post {
                 busy.dismiss()
                 if (err != null) error("Couldn't save the copy", err) else {
-                    toast("Copy saved")
+                    fun mb(b: Long) = String.format("%.1f MB", b / 1048576.0)
+                    toast(if (shrink && pre == null) "Copy saved: ${mb(d.sourceSize)} → ${mb(outSize)}" else "Copy saved")
                     if (pre != null) markSaved()
                 }
             }
@@ -952,6 +1031,12 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             m.menu.add(0, 7, 0, "Print")
             m.menu.add(0, 9, 0, "Close document")
         }
+        if (doc != null) {
+            m.menu.add(0, 17, 0, "Bookmarks…")
+            m.menu.add(0, 16, 0, "More tools…")
+        }
+        m.menu.add(0, 15, 0, "Settings")
+        m.menu.add(0, 18, 0, "Report a problem…")
         m.menu.add(0, 8, 0, if (Prefs.keepAwake) "Keep screen on: on" else "Keep screen on: off")
         m.menu.add(0, 10, 0, "Clear saved signature")
         m.menu.add(0, 14, 0, "Clear saved initials")
@@ -983,6 +1068,10 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                     toast("Signature cleared")
                 }
                 13 -> startScan()
+                15 -> showSettings()
+                16 -> toolsDialog()
+                17 -> showBookmarks()
+                18 -> shareReport()
                 14 -> {
                     Prefs.setSignature(null, "initials")
                     toast("Initials cleared")
@@ -1030,6 +1119,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     }
 
     private fun closeSearch() {
+        redactAllBtn.visibility = View.GONE
         searchToken++
         searchBar.visibility = View.GONE
         searchCount.text = ""
@@ -1052,6 +1142,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             Bg.ui.post {
                 if (token != searchToken) return@post
                 pdf.hits = hits
+                redactAllBtn.visibility = if (hits.isEmpty()) View.GONE else View.VISIBLE
                 if (hits.isEmpty()) {
                     pdf.hitIndex = -1
                     searchCount.text = "No results"
@@ -1122,6 +1213,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         if (t != Tool.VIEW && !canEdit()) return
         if (t != Tool.VIEW && !chrome) setChrome(true)
         stampBar.visibility = if (t == Tool.STAMP) View.VISIBLE else View.GONE
+        if (t == Tool.REDACT) toast("Drag over what to remove. Nothing is removed until you apply.")
         pdf.tool = t
         for ((k, b) in toolButtons) {
             val on = k == t || (k == Tool.RECT && t in listOf(Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW))
@@ -1230,6 +1322,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         pageLabel.text = "${page + 1} / $count"
         scrubber.count = count
         scrubber.current = page
+        updateBookmarkUi()
     }
 
     private fun updateModeIcon() {
@@ -1608,6 +1701,313 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         pdf.select(c)
     }
 
+    // ------------------------------------------------------------------ crash reports and settings
+
+    private fun showCrashIfAny() {
+        if (Crash.pendingCrash() == null) return
+        AlertDialog.Builder(this).setTitle("Folio closed unexpectedly last time")
+            .setMessage("Share the report so the problem can be fixed. It only holds the error details and your phone model.")
+            .setPositiveButton("Share report") { _, _ ->
+                shareReport()
+                Crash.clearCrash()
+            }
+            .setNeutralButton("Copy") { _, _ ->
+                (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Folio report", Crash.report()))
+                toast("Report copied")
+                Crash.clearCrash()
+            }
+            .setNegativeButton("Dismiss") { _, _ -> Crash.clearCrash() }.show()
+    }
+
+    private fun shareReport() {
+        val i = Intent(Intent.ACTION_SEND)
+        i.type = "text/plain"
+        i.putExtra(Intent.EXTRA_SUBJECT, "Folio problem report")
+        i.putExtra(Intent.EXTRA_TEXT, Crash.report())
+        startActivity(Intent.createChooser(i, "Share report"))
+    }
+
+    private fun showSettings() {
+        val v = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        settingsDialog(this, ui, v) { applySettings() }
+    }
+
+    private fun applySettings() {
+        pdf.night = Prefs.night
+        if (doc != null && Prefs.keepAwake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val m = try {
+            ViewMode.valueOf(Prefs.viewMode)
+        } catch (_: Exception) {
+            ViewMode.SCROLL
+        }
+        if (doc != null && m != pdf.mode) pdf.setMode(m) else pdf.presetMode(m)
+        updateModeIcon()
+        if (doc == null) showHome()
+    }
+
+    // ------------------------------------------------------------------ bookmarks
+
+    private fun saveBookmarks() {
+        srcUri?.let { Prefs.setBookmarks(it.toString(), bookmarks) }
+        updateBookmarkUi()
+    }
+
+    private fun updateBookmarkUi() {
+        val on = doc != null && bookmarks.any { it.page == pdf.currentPage }
+        (bmBtn.drawable as? IconDrawable)?.let {
+            it.filled = on
+            it.color = if (on) ui.accent else ui.text
+            it.invalidateSelf()
+        }
+        scrubber.bookmarks = bookmarks.map { it.page }.toSet()
+    }
+
+    private fun toggleBookmark() {
+        if (doc == null) return
+        val p = pdf.currentPage
+        val ex = bookmarks.firstOrNull { it.page == p }
+        if (ex != null) {
+            bookmarks.remove(ex)
+            toast("Bookmark removed")
+        } else {
+            bookmarks.add(Bookmark(p, "Page ${p + 1}"))
+            bookmarks.sortBy { it.page }
+            toast("Bookmarked page ${p + 1}")
+        }
+        saveBookmarks()
+    }
+
+    private fun showBookmarks() {
+        if (doc == null) return
+        bookmarksDialog(this, ui, bookmarks, pdf.currentPage, { pdf.goToPage(it) }) { saveBookmarks() }
+    }
+
+    private fun bmAfterDelete(pages: List<Int>) {
+        for (p in pages.sortedDescending()) {
+            bookmarks.removeAll { it.page == p }
+            for (b in bookmarks) if (b.page > p) b.page--
+        }
+        saveBookmarks()
+    }
+
+    private fun bmAfterMove(from: Int, to: Int) {
+        for (b in bookmarks) {
+            val p = b.page
+            b.page = when {
+                p == from -> to
+                from < to && p in (from + 1)..to -> p - 1
+                from > to && p in to until from -> p + 1
+                else -> p
+            }
+        }
+        saveBookmarks()
+    }
+
+    private fun bmAfterInsert(at: Int) {
+        for (b in bookmarks) if (b.page >= at) b.page++
+        saveBookmarks()
+    }
+
+    private fun makeThumb(d: PdfDoc, key: String) {
+        Bg.io.execute {
+            try {
+                val g = d.geoms[0]
+                val w = 220
+                val sc = w / g.dispW
+                val h = max((g.dispH * sc).toInt(), 1)
+                val bmp = d.render(0, sc, 0, 0, w, h)
+                if (bmp != null) {
+                    val dir = File(filesDir, "thumbs")
+                    dir.mkdirs()
+                    FileOutputStream(File(dir, key.hashCode().toString() + ".jpg")).use { bmp.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+                    bmp.recycle()
+                }
+                Prefs.setRecentPages(key, d.pageCount)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ redaction
+
+    private fun refreshRedactBar() {
+        val n = store.list.count { it.kind == Kind.REDACT }
+        redactBar.visibility = if (n > 0) View.VISIBLE else View.GONE
+        if (n > 0) redactBar.text = "$n redaction${if (n == 1) "" else "s"} pending  ·  Apply"
+    }
+
+    private fun redactSelection() {
+        val s = pdf.textSel ?: return
+        if (!canEdit()) return
+        val a = Annot(s.page, Kind.REDACT)
+        for (r in s.lineRects()) a.rects.add(RectF(r.left - 1f, r.top - 1f, r.right + 1f, r.bottom + 1f))
+        store.add(a)
+        pdf.clearTextSelection()
+        toast("Marked for redaction. Nothing is removed until you apply.")
+    }
+
+    private fun redactAllHits() {
+        if (!canEdit()) return
+        val list = ArrayList<Annot>()
+        for (h in pdf.hits) {
+            val a = Annot(h.page, Kind.REDACT)
+            for (r in h.rects) a.rects.add(RectF(r.left - 1f, r.top - 1f, r.right + 1f, r.bottom + 1f))
+            list.add(a)
+        }
+        if (list.isEmpty()) return
+        store.addAll(list)
+        toast("${list.size} match${if (list.size == 1) "" else "es"} marked. Review them, then apply.")
+    }
+
+    private fun redactDialog() {
+        if (!canEdit()) return
+        val reds = store.list.filter { it.kind == Kind.REDACT }
+        if (reds.isEmpty()) return
+        val map = HashMap<Int, ArrayList<RectF>>()
+        for (a in reds) map.getOrPut(a.page) { ArrayList() }.addAll(a.rects.map { RectF(it) })
+        val hidden = store.list.filter { o -> o.kind != Kind.REDACT && map[o.page]?.any { r -> RectF.intersects(o.bounds(), r) } == true }
+        val msg = "${reds.size} redaction${if (reds.size == 1) "" else "s"} on ${map.size} page${if (map.size == 1) "" else "s"} will be blacked out for good.\n\n" +
+            "• Those pages become pictures, so their text can no longer be searched or selected.\n" +
+            "• Form fields are flattened and the document info is cleared.\n" +
+            (if (hidden.isNotEmpty()) "• ${hidden.size} other mark${if (hidden.size == 1) "" else "s"} under the boxes will be deleted.\n" else "") +
+            "\nOnce you save, this cannot be undone."
+        fun run(dpi: Int) {
+            pageOp("Redacting…", true, { it.applyRedactions(map, dpi) }) {
+                store.removeSilently(reds + hidden)
+                toast("Redactions applied. Save the file to keep them.")
+                pagesPanel?.reload()
+            }
+        }
+        AlertDialog.Builder(this).setTitle("Apply redactions?").setMessage(msg)
+            .setPositiveButton("Redact") { _, _ -> run(200) }
+            .setNeutralButton("Redact, sharper") { _, _ -> run(300) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    // ------------------------------------------------------------------ page tools
+
+    private fun toolsDialog() {
+        val d = doc ?: return
+        val items = arrayOf("Crop pages…", "Page numbers…", "Watermark…", "Export as pictures…", "Document info…", "Apply redactions…")
+        AlertDialog.Builder(this).setTitle("More tools").setItems(items) { _, i ->
+            when (i) {
+                0 -> cropTool(d)
+                1 -> numbersTool(d)
+                2 -> watermarkTool(d)
+                3 -> exportPicturesTool()
+                4 -> infoTool(d)
+                5 -> if (store.list.any { it.kind == Kind.REDACT }) redactDialog() else toast("Use the redact tool to mark areas first")
+            }
+        }.show()
+    }
+
+    private fun cropTool(d: PdfDoc) {
+        if (!canEdit()) return
+        val cur = pdf.currentPage
+        val g = d.geoms.getOrNull(cur) ?: return
+        cropDialog(this, ui, g.dispW, g.dispH) { all, l, t, r, b ->
+            val pages = if (all) (0 until d.pageCount).toList() else listOf(cur)
+            pageOp("Cropping…", true, { doc2 -> doc2.editPages { pdd, geoms -> PageTools.crop(pdd, geoms, pages, l, t, r, b) } }) {
+                for (p in pages) store.pageCropped(p, l, t)
+            }
+        }
+    }
+
+    private fun numbersTool(d: PdfDoc) {
+        if (!canEdit()) return
+        numbersDialog(this, ui) { fmt, pos, size, start ->
+            pageOp("Adding page numbers…", true, { doc2 -> doc2.editPages { pdd, geoms -> PageTools.numbers(pdd, geoms, fmt, pos, size, 28f, start, 0xFF333333.toInt()) } }) {
+                toast("Page numbers added")
+            }
+        }
+    }
+
+    private fun watermarkTool(d: PdfDoc) {
+        if (!canEdit()) return
+        watermarkDialog(this, ui) { text, size, color, alpha, angle ->
+            val pages = (0 until d.pageCount).toList()
+            pageOp("Adding watermark…", true, { doc2 -> doc2.editPages { pdd, geoms -> PageTools.watermark(pdd, geoms, pages, text, size, color, alpha, angle) } }) {
+                toast("Watermark added")
+            }
+        }
+    }
+
+    private fun infoTool(d: PdfDoc) {
+        if (!canEdit()) return
+        docInfoDialog(this, ui, d.info()) { t, a, s, k ->
+            Bg.io.execute {
+                d.setInfo(t, a, s, k)
+                Bg.ui.post {
+                    structDirty = true
+                    refreshSaveBadge()
+                    toast("Document info updated. Save to keep it.")
+                }
+            }
+        }
+    }
+
+    private fun exportPicturesTool() {
+        exportImagesDialog(this, ui) { all, png, dpi ->
+            exportAll = all
+            exportPng = png
+            exportDpi = dpi
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(i, REQ_TREE)
+            } catch (e: ActivityNotFoundException) {
+                toast("No folder picker available")
+            }
+        }
+    }
+
+    private fun writeImages(tree: Uri) {
+        val d = doc ?: return
+        val pages = if (exportAll) (0 until d.pageCount).toList() else listOf(pdf.currentPage)
+        val png = exportPng
+        val dpi = exportDpi
+        val list = ArrayList(store.list)
+        val base = safeName().removeSuffix(".pdf")
+        val (dlg, msg) = progressDialog(this, ui, "Exporting…")
+        Bg.io.execute {
+            var err: Throwable? = null
+            try {
+                val docId = DocumentsContract.getTreeDocumentId(tree)
+                val parent = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+                for ((n, i) in pages.withIndex()) {
+                    runOnUiThread { msg.text = "Page ${n + 1} of ${pages.size}…" }
+                    val g = d.geoms[i]
+                    val scale = min(dpi / 72f, 5000f / max(g.dispW, g.dispH))
+                    val w = max((g.dispW * scale).toInt(), 1)
+                    val h = max((g.dispH * scale).toInt(), 1)
+                    val bmp = d.render(i, scale, 0, 0, w, h) ?: throw IOException("Couldn't draw page ${i + 1}")
+                    val cv = android.graphics.Canvas(bmp)
+                    cv.scale(scale, scale)
+                    for (a in list) if (a.page == i) a.draw(cv)
+                    val out = ByteArrayOutputStream()
+                    if (png) bmp.compress(Bitmap.CompressFormat.PNG, 100, out) else bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                    bmp.recycle()
+                    val name = base + "-p" + (i + 1).toString().padStart(3, '0') + (if (png) ".png" else ".jpg")
+                    val child = DocumentsContract.createDocument(contentResolver, parent, if (png) "image/png" else "image/jpeg", name)
+                        ?: throw IOException("Couldn't create a file in that folder")
+                    (contentResolver.openOutputStream(child) ?: throw IOException("Couldn't write to that folder")).use { it.write(out.toByteArray()) }
+                }
+            } catch (t: Throwable) {
+                err = t
+            }
+            Bg.ui.post {
+                dlg.dismiss()
+                if (err != null) error("Couldn't export the pictures", err) else toast("Exported ${pages.size} picture${if (pages.size == 1) "" else "s"}")
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ pages
 
     private fun showPages() {
@@ -1669,6 +2069,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             .setPositiveButton("Delete") { _, _ ->
                 pageOp("Deleting…", true, { it.deletePages(pages) }) {
                     for (p in pages.sortedDescending()) store.pageDeleted(p)
+                    bmAfterDelete(pages)
                     pagesPanel?.reload()
                 }
             }.setNegativeButton("Cancel", null).show()
@@ -1677,6 +2078,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     override fun move(from: Int, to: Int) {
         pageOp("Moving…", true, { it.movePage(from, to) }) {
             store.pageMoved(from, to)
+            bmAfterMove(from, to)
             pagesPanel?.reload(listOf(to))
         }
     }
@@ -1684,6 +2086,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     override fun insertBlank(at: Int) {
         pageOp("Adding page…", true, { it.insertBlank(at) }) {
             store.pageInserted(at)
+            bmAfterInsert(at)
             pagesPanel?.reload(listOf(at))
         }
     }

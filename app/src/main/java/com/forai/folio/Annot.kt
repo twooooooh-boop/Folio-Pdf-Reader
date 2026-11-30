@@ -25,12 +25,16 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-enum class Kind { INK, HIGHLIGHT, UNDERLINE, STRIKE, RECT, OVAL, LINE, ARROW, TEXT, NOTE, IMAGE, SYMBOL }
+enum class Kind { INK, HIGHLIGHT, UNDERLINE, STRIKE, RECT, OVAL, LINE, ARROW, TEXT, NOTE, IMAGE, SYMBOL, REDACT }
 
+/** Drawing scratch objects, one set per thread so marks can be painted from background threads (previews, image export). */
 private object Shared {
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    val path = Path()
-    val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val p = ThreadLocal.withInitial { Paint(Paint.ANTI_ALIAS_FLAG) }
+    private val pa = ThreadLocal.withInitial { Path() }
+    private val t = ThreadLocal.withInitial { TextPaint(Paint.ANTI_ALIAS_FLAG) }
+    val paint: Paint get() = p.get()!!
+    val path: Path get() = pa.get()!!
+    val text: TextPaint get() = t.get()!!
 }
 
 fun withAlpha(color: Int, a: Float): Int =
@@ -101,7 +105,7 @@ class Annot(var page: Int, val kind: Kind) {
     }
 
     val isLinear get() = kind == Kind.INK || kind == Kind.LINE || kind == Kind.ARROW
-    val canResize get() = kind != Kind.NOTE && kind != Kind.HIGHLIGHT && kind != Kind.UNDERLINE && kind != Kind.STRIKE
+    val canResize get() = kind != Kind.NOTE && kind != Kind.HIGHLIGHT && kind != Kind.UNDERLINE && kind != Kind.STRIKE && !(kind == Kind.REDACT && rects.size > 1)
     val isShape get() = kind == Kind.RECT || kind == Kind.OVAL || kind == Kind.LINE || kind == Kind.ARROW
 
     fun bounds(): RectF {
@@ -301,6 +305,20 @@ class Annot(var page: Int, val kind: Kind) {
                 p.style = Paint.Style.FILL
                 p.color = withAlpha(color, 0.4f)
                 for (r in rects) c.drawRect(r, p)
+            }
+            Kind.REDACT -> {
+                // A preview only: the area is blacked out for good when the redactions are applied.
+                for (r in rects) {
+                    p.style = Paint.Style.FILL
+                    p.color = 0x40D32F2F
+                    c.drawRect(r, p)
+                    p.style = Paint.Style.STROKE
+                    p.color = 0xFFD32F2F.toInt()
+                    p.strokeWidth = 1.2f
+                    p.pathEffect = DashPathEffect(floatArrayOf(4f, 3f), 0f)
+                    c.drawRect(r, p)
+                    p.pathEffect = null
+                }
             }
             Kind.UNDERLINE, Kind.STRIKE -> {
                 p.style = Paint.Style.STROKE
@@ -540,6 +558,28 @@ class AnnotStore {
     fun add(a: Annot) {
         list.add(a)
         push(Cmd({ list.remove(a) }, { list.add(a) }))
+    }
+
+    /** Adds many marks as one undo step. */
+    fun addAll(items: List<Annot>) {
+        if (items.isEmpty()) return
+        list.addAll(items)
+        push(Cmd({ list.removeAll(items.toSet()) }, { list.addAll(items) }))
+    }
+
+    /** Removes marks for good (used after redaction burned them in); this cannot be undone. */
+    fun removeSilently(items: Collection<Annot>) {
+        list.removeAll(items.toSet())
+        afterStructure()
+    }
+
+    /** A page was cropped: everything on it shifts with the new top-left corner. */
+    fun pageCropped(i: Int, dx: Float, dy: Float) {
+        for (a in list) if (a.page == i) {
+            a.move(-dx, -dy)
+            if (a.kind == Kind.TEXT) a.fit()
+        }
+        afterStructure()
     }
 
     fun remove(a: Annot) {

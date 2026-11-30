@@ -99,6 +99,7 @@ class MarksPanel(
             }
             Kind.IMAGE -> "${b.width().roundToInt()} × ${b.height().roundToInt()} pt\n${((a.image?.size ?: 0) / 1024)} KB"
             Kind.SYMBOL -> "${b.width().roundToInt()} × ${b.height().roundToInt()} pt"
+            Kind.REDACT -> "Marked for permanent removal\n${a.rects.size} area${if (a.rects.size == 1) "" else "s"}"
         }
     }
 

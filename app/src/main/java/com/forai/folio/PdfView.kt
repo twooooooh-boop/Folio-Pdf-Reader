@@ -33,7 +33,7 @@ import kotlin.math.pow
 
 enum class ViewMode { SCROLL, BOOK }
 
-enum class Tool { VIEW, SELECT, PEN, MARKER, ERASER, RECT, OVAL, LINE, ARROW, TEXT, NOTE, SIGN, STAMP }
+enum class Tool { VIEW, SELECT, PEN, MARKER, ERASER, RECT, OVAL, LINE, ARROW, TEXT, NOTE, SIGN, STAMP, REDACT }
 
 class TextSel(val page: Int, var a: Int, var b: Int, val words: List<Word>) {
     val lo get() = min(a, b)
@@ -821,7 +821,7 @@ class PdfView(ctx: Context) : View(ctx) {
         }
         if (scrubTouch(e)) return true
         return when (tool) {
-            Tool.PEN, Tool.MARKER, Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW -> drawTouch(e)
+            Tool.PEN, Tool.MARKER, Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW, Tool.REDACT -> drawTouch(e)
             Tool.ERASER -> eraseTouch(e)
             else -> {
                 val r = gestures.onTouchEvent(e)
@@ -881,6 +881,7 @@ class PdfView(ctx: Context) : View(ctx) {
             Tool.OVAL -> Annot(pg, Kind.OVAL)
             Tool.LINE -> Annot(pg, Kind.LINE)
             Tool.ARROW -> Annot(pg, Kind.ARROW)
+            Tool.REDACT -> Annot(pg, Kind.REDACT)
             else -> Annot(pg, Kind.INK)
         }
         a.color = curColor

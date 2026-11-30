@@ -21,10 +21,11 @@ object MarkKinds {
     const val NOTE = 8
     const val PICTURE = 16
     const val SHAPE = 32
+    const val REDACT = 64
 
-    val bits = intArrayOf(DRAW, MARKUP, TEXT, NOTE, PICTURE, SHAPE)
-    val colors = intArrayOf(0xFF3D7BFF.toInt(), 0xFFFFB300.toInt(), 0xFF43A047.toInt(), 0xFFFB8C00.toInt(), 0xFF8E24AA.toInt(), 0xFFE53935.toInt())
-    val names = arrayOf("Drawing", "Markup", "Text", "Note", "Picture", "Shape")
+    val bits = intArrayOf(DRAW, MARKUP, TEXT, NOTE, PICTURE, SHAPE, REDACT)
+    val colors = intArrayOf(0xFF3D7BFF.toInt(), 0xFFFFB300.toInt(), 0xFF43A047.toInt(), 0xFFFB8C00.toInt(), 0xFF8E24AA.toInt(), 0xFFE53935.toInt(), 0xFF212121.toInt())
+    val names = arrayOf("Drawing", "Markup", "Text", "Note", "Picture", "Shape", "Redaction")
 
     fun bitOf(k: Kind) = when (k) {
         Kind.INK -> DRAW
@@ -32,6 +33,7 @@ object MarkKinds {
         Kind.TEXT -> TEXT
         Kind.NOTE -> NOTE
         Kind.IMAGE -> PICTURE
+        Kind.REDACT -> REDACT
         else -> SHAPE
     }
 
@@ -50,6 +52,7 @@ object MarkKinds {
         Kind.NOTE -> "Note"
         Kind.IMAGE -> "Picture"
         Kind.SYMBOL -> "Stamp"
+        Kind.REDACT -> "Redaction"
     }
 
     fun nameOf(a: Annot) = if (a.kind == Kind.SYMBOL) arrayOf("Check mark", "Cross", "Dot", "Circle")[a.symbol.coerceIn(0, 3)] else nameOf(a.kind)
@@ -81,6 +84,11 @@ class PageScrubber(ctx: Context, private val ui: Ui) : View(ctx) {
             invalidate()
         }
     var marks: Map<Int, Int> = emptyMap()
+        set(v) {
+            field = v
+            invalidate()
+        }
+    var bookmarks: Set<Int> = emptySet()
         set(v) {
             field = v
             invalidate()
@@ -164,6 +172,21 @@ class PageScrubber(ctx: Context, private val ui: Ui) : View(ctx) {
                 c.drawText((pg + 1).toString(), x, height - ui.dpf(3f), p)
             }
             p.textAlign = Paint.Align.LEFT
+        }
+
+        // bookmarks: small flags hanging from the top edge
+        for (page in bookmarks) {
+            if (page < 0 || page >= count) continue
+            val x = xFor(page)
+            if (x < left - 6f || x > right + 6f) continue
+            p.color = ui.accent
+            c.drawRect(x - ui.dpf(3.2f), 0f, x + ui.dpf(3.2f), ui.dpf(7f), p)
+            val tri = android.graphics.Path()
+            tri.moveTo(x - ui.dpf(3.2f), ui.dpf(7f))
+            tri.lineTo(x + ui.dpf(3.2f), ui.dpf(7f))
+            tri.lineTo(x, ui.dpf(11f))
+            tri.close()
+            c.drawPath(tri, p)
         }
 
         // mark dots: stacked upwards from the track, one per kind

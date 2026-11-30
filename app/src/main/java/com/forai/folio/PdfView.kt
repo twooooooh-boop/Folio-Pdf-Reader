@@ -169,6 +169,7 @@ class PdfView(ctx: Context) : View(ctx) {
 
     private var drag = Drag.NONE
     private var dragHandle = 0
+    private val dragStartP = PointF()
     private var dragBefore: Annot? = null
     private var dragged = false
 
@@ -714,21 +715,52 @@ class PdfView(ctx: Context) : View(ctx) {
         }
     }
 
+    private fun pageToScreen(pg: Int, p: PointF) = PointF(panX + (docX(pg) + p.x) * ppp, panY + (docY[pg] + p.y) * ppp)
+
+    /**
+     * Resize handles in screen space. Ids: 0-3 corners (TL, TR, BR, BL), 4-7 edges (top, right, bottom, left),
+     * 8 and 9 the two ends of a line.
+     */
+    private fun handlesFor(a: Annot, r: RectF): List<Pair<Int, PointF>> {
+        val out = ArrayList<Pair<Int, PointF>>()
+        if (!a.canResize) return out
+        if (a.kind == Kind.LINE || a.kind == Kind.ARROW) {
+            val s = a.strokes.firstOrNull() ?: return out
+            if (s.size < 2) return out
+            out.add(Pair(8, pageToScreen(a.page, s.first())))
+            out.add(Pair(9, pageToScreen(a.page, s.last())))
+            return out
+        }
+        val cs = corners(r)
+        val mids = arrayOf(PointF(r.centerX(), r.top), PointF(r.right, r.centerY()), PointF(r.centerX(), r.bottom), PointF(r.left, r.centerY()))
+        when (a.kind) {
+            Kind.TEXT -> {
+                out.add(Pair(5, mids[1]))
+                out.add(Pair(7, mids[3]))
+            }
+            Kind.IMAGE, Kind.SYMBOL -> for (k in 0..3) out.add(Pair(k, cs[k]))
+            else -> {
+                for (k in 0..3) out.add(Pair(k, cs[k]))
+                for (k in 0..3) out.add(Pair(4 + k, mids[k]))
+            }
+        }
+        return out
+    }
+
     private fun drawSelectionBox(c: Canvas, i: Int, a: Annot) {
         val r = screenRect(i, a.bounds())
         r.inset(-dp(3f), -dp(3f))
         stroke.color = 0xFF3D7BFF.toInt()
         stroke.strokeWidth = dp(1.5f)
         stroke.pathEffect = DashPathEffect(floatArrayOf(dp(6f), dp(4f)), 0f)
-        c.drawRect(r, stroke)
+        if (a.kind != Kind.LINE && a.kind != Kind.ARROW) c.drawRect(r, stroke)
         stroke.pathEffect = null
-        if (a.canResize) {
-            for (pt in corners(r)) {
-                fill.color = Color.WHITE
-                c.drawCircle(pt.x, pt.y, dp(7f), fill)
-                stroke.strokeWidth = dp(2f)
-                c.drawCircle(pt.x, pt.y, dp(7f), stroke)
-            }
+        for ((id, pt) in handlesFor(a, r)) {
+            val rad = if (id in 4..7) dp(5f) else dp(7f)
+            fill.color = Color.WHITE
+            c.drawCircle(pt.x, pt.y, rad, fill)
+            stroke.strokeWidth = dp(2f)
+            c.drawCircle(pt.x, pt.y, rad, stroke)
         }
     }
 
@@ -1076,16 +1108,21 @@ class PdfView(ctx: Context) : View(ctx) {
         val pg = a.page
         val r = screenRect(pg, a.bounds())
         r.inset(-dp(3f), -dp(3f))
-        if (a.canResize) {
-            val cs = corners(r)
-            for (k in cs.indices) {
-                if (hypot(e.x - cs[k].x, e.y - cs[k].y) <= dp(26f)) {
-                    drag = Drag.RESIZE
-                    dragHandle = k
-                    dragBefore = a.copy()
-                    return
-                }
+        var best = -1
+        var bd = dp(26f)
+        for ((id, pt) in handlesFor(a, r)) {
+            val d = hypot(e.x - pt.x, e.y - pt.y)
+            if (d < bd) {
+                bd = d
+                best = id
             }
+        }
+        if (best >= 0) {
+            drag = Drag.RESIZE
+            dragHandle = best
+            dragBefore = a.copy()
+            dragStartP.set(toPage(pg, e.x, e.y))
+            return
         }
         val p = toPage(pg, e.x, e.y)
         if (a.hit(p.x, p.y, dp(12f) / ppp) || a.bounds().contains(p.x, p.y)) {
@@ -1104,28 +1141,53 @@ class PdfView(ctx: Context) : View(ctx) {
             lastX = e.x
             lastY = e.y
         } else {
-            val p = toPage(a.page, e.x, e.y)
-            clampToPage(a.page, p)
-            val b = a.bounds()
-            val fixed = when (dragHandle) {
-                0 -> PointF(b.right, b.bottom)
-                1 -> PointF(b.left, b.bottom)
-                2 -> PointF(b.left, b.top)
-                else -> PointF(b.right, b.top)
+            val before = dragBefore ?: return
+            val pg = a.page
+            val p = toPage(pg, e.x, e.y)
+            val dx = p.x - dragStartP.x
+            val dy = p.y - dragStartP.y
+            // Always measured from how the mark looked when the drag began, with the opposite side held still.
+            a.assign(before)
+            if (dragHandle >= 8) {
+                val s = a.strokes[0]
+                val idx = if (dragHandle == 8) 0 else s.size - 1
+                val np = PointF(s[idx].x + dx, s[idx].y + dy)
+                clampToPage(pg, np)
+                s[idx] = np
+            } else {
+                val b = before.bounds(false)
+                val hx = when (dragHandle) {
+                    0, 3, 7 -> -1
+                    1, 2, 5 -> 1
+                    else -> 0
+                }
+                val hy = when (dragHandle) {
+                    0, 1, 4 -> -1
+                    2, 3, 6 -> 1
+                    else -> 0
+                }
+                val ax = if (hx < 0) b.right else b.left
+                val ay = if (hy < 0) b.bottom else b.top
+                val cx = if (hx > 0) b.right else if (hx < 0) b.left else b.centerX()
+                val cy = if (hy > 0) b.bottom else if (hy < 0) b.top else b.centerY()
+                val ncx = (cx + dx).coerceIn(0f, pw[pg])
+                val ncy = (cy + dy).coerceIn(0f, ph[pg])
+                var sx = 1f
+                var sy = 1f
+                if (hx != 0 && abs(cx - ax) > 0.5f) sx = (ncx - ax) / (cx - ax)
+                if (hy != 0 && abs(cy - ay) > 0.5f) sy = (ncy - ay) / (cy - ay)
+                if (a.kind == Kind.IMAGE || a.kind == Kind.SYMBOL) {
+                    // pictures and symbols keep their proportions
+                    val s = if (abs(sx - 1f) >= abs(sy - 1f)) abs(sx) else abs(sy)
+                    sx = (if (sx < 0) -1f else 1f) * s
+                    sy = (if (sy < 0) -1f else 1f) * s
+                }
+                val bw = abs(cx - ax)
+                val bh = abs(cy - ay)
+                if (hx != 0 && bw > 0.5f && abs(sx) * bw < 6f) sx = (if (sx < 0) -1f else 1f) * 6f / bw
+                if (hy != 0 && bh > 0.5f && abs(sy) * bh < 6f) sy = (if (sy < 0) -1f else 1f) * 6f / bh
+                a.resizeAbout(ax, ay, sx, sy)
             }
-            var nb = RectF(min(fixed.x, p.x), min(fixed.y, p.y), max(fixed.x, p.x), max(fixed.y, p.y))
-            if (a.kind == Kind.IMAGE || a.kind == Kind.SYMBOL) {
-                // pictures and symbols keep their proportions
-                val aspect = b.height() / max(b.width(), 1f)
-                val w = max(abs(p.x - fixed.x), 12f)
-                val h = w * aspect
-                val sx = if (p.x >= fixed.x) 1f else -1f
-                val sy = if (p.y >= fixed.y) 1f else -1f
-                val x2 = fixed.x + sx * w
-                val y2 = fixed.y + sy * h
-                nb = RectF(min(fixed.x, x2), min(fixed.y, y2), max(fixed.x, x2), max(fixed.y, y2))
-            }
-            if (nb.width() > 6f && nb.height() > 6f) a.scaleTo(b, nb)
         }
         invalidate()
     }

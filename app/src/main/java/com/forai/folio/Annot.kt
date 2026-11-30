@@ -108,7 +108,7 @@ class Annot(var page: Int, val kind: Kind) {
     val canResize get() = kind != Kind.NOTE && kind != Kind.HIGHLIGHT && kind != Kind.UNDERLINE && kind != Kind.STRIKE && !(kind == Kind.REDACT && rects.size > 1)
     val isShape get() = kind == Kind.RECT || kind == Kind.OVAL || kind == Kind.LINE || kind == Kind.ARROW
 
-    fun bounds(): RectF {
+    fun bounds(padded: Boolean = true): RectF {
         val b = RectF()
         var first = true
         fun add(x: Float, y: Float) {
@@ -123,7 +123,7 @@ class Annot(var page: Int, val kind: Kind) {
             add(r.right, r.bottom)
         }
         if (first) return b
-        val pad = if (isLinear || kind == Kind.RECT || kind == Kind.OVAL || kind == Kind.SYMBOL) width / 2 else 0f
+        val pad = if (padded && (isLinear || kind == Kind.RECT || kind == Kind.OVAL || kind == Kind.SYMBOL)) width / 2 else 0f
         b.inset(-pad, -pad)
         return b
     }
@@ -186,6 +186,22 @@ class Annot(var page: Int, val kind: Kind) {
             val t = my(r.top)
             val rr = mx(r.right)
             val b = my(r.bottom)
+            r.set(min(l, rr), min(t, b), max(l, rr), max(t, b))
+        }
+        if (kind == Kind.TEXT) fit()
+    }
+
+    /**
+     * Scales about (ax, ay). A negative factor mirrors the mark, so dragging a handle past the opposite side
+     * flips it over that side instead of dragging the far edge along.
+     */
+    fun resizeAbout(ax: Float, ay: Float, sx: Float, sy: Float) {
+        for (s in strokes) for (p in s) p.set(ax + (p.x - ax) * sx, ay + (p.y - ay) * sy)
+        for (r in rects) {
+            val l = ax + (r.left - ax) * sx
+            val rr = ax + (r.right - ax) * sx
+            val t = ay + (r.top - ay) * sy
+            val b = ay + (r.bottom - ay) * sy
             r.set(min(l, rr), min(t, b), max(l, rr), max(t, b))
         }
         if (kind == Kind.TEXT) fit()

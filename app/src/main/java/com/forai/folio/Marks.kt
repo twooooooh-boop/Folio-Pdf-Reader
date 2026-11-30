@@ -36,6 +36,10 @@ class MarksPanel(
     private val pages: List<Int>,
     private val onLocate: (Annot) -> Unit
 ) {
+    private class Holder(val prev: ImageView, val dot: View, val title: TextView, val body: TextView, val meta: TextView, val loc: TextView) {
+        var key = ""
+    }
+
     private sealed class Row {
         class Head(val page: Int, val count: Int) : Row()
         class Card(val a: Annot) : Row()
@@ -189,26 +193,21 @@ class MarksPanel(
     private fun cardView(c: Row.Card, cv: View?): View {
         val a = c.a
         val card = (cv as? LinearLayout) ?: buildCard()
-        val prev = card.findViewWithTag<ImageView>("prev")
-        val dot = card.findViewWithTag<View>("dot")
-        val title = card.findViewWithTag<TextView>("title")
-        val body = card.findViewWithTag<TextView>("body")
-        val meta = card.findViewWithTag<TextView>("meta")
-        val loc = card.findViewWithTag<TextView>("loc")
-        dot.background = ui.rounded(MarkKinds.colorOf(a.kind), 6)
-        title.text = MarkKinds.nameOf(a)
-        body.text = detail(a)
-        meta.text = (if (pages.size > 1) "Page ${a.page + 1} · " else "") + position(a)
-        loc.setOnClickListener {
+        val h = card.tag as Holder
+        h.dot.background = ui.rounded(MarkKinds.colorOf(a.kind), 6)
+        h.title.text = MarkKinds.nameOf(a)
+        h.body.text = detail(a)
+        h.meta.text = (if (pages.size > 1) "Page ${a.page + 1} · " else "") + position(a)
+        h.loc.setOnClickListener {
             dialog?.dismiss()
             onLocate(a)
         }
         val key = a.id + ":" + doc.gen
-        prev.tag = key
+        h.key = key
         val cached = previews.get(key)
-        if (cached != null) prev.setImageBitmap(cached) else {
-            prev.setImageDrawable(null)
-            loadPreview(a, key, prev)
+        if (cached != null) h.prev.setImageBitmap(cached) else {
+            h.prev.setImageDrawable(null)
+            loadPreview(a, key, h)
         }
         return card
     }
@@ -220,7 +219,6 @@ class MarksPanel(
         card.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10))
 
         val prev = ImageView(ctx)
-        prev.tag = "prev"
         prev.scaleType = ImageView.ScaleType.CENTER_CROP
         prev.background = ui.rounded(0xFFF4F4F4.toInt(), 10, 1, ui.line)
         prev.clipToOutline = true
@@ -233,25 +231,20 @@ class MarksPanel(
         val tr = LinearLayout(ctx)
         tr.gravity = Gravity.CENTER_VERTICAL
         val dot = View(ctx)
-        dot.tag = "dot"
         tr.addView(dot, LinearLayout.LayoutParams(ui.dp(10), ui.dp(10)).also { it.rightMargin = ui.dp(6) })
         val title = ui.label("", 14f, ui.text, true)
-        title.tag = "title"
         tr.addView(title)
         col.addView(tr)
         val body = ui.label("", 13f, ui.text)
-        body.tag = "body"
         body.maxLines = 3
         body.ellipsize = android.text.TextUtils.TruncateAt.END
         col.addView(body)
         val meta = ui.label("", 12f, ui.sub)
-        meta.tag = "meta"
         meta.maxLines = 1
         col.addView(meta)
         card.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         val loc = ui.button("Locate", true) {}
-        loc.tag = "loc"
         loc.setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8))
         card.addView(loc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
@@ -259,10 +252,11 @@ class MarksPanel(
         wrap.orientation = LinearLayout.VERTICAL
         wrap.setPadding(0, ui.dp(5), 0, ui.dp(5))
         wrap.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        wrap.tag = Holder(prev, dot, title, body, meta, loc)
         return wrap
     }
 
-    private fun loadPreview(a: Annot, key: String, iv: ImageView) {
+    private fun loadPreview(a: Annot, key: String, hold: Holder) {
         if (!loading.add(key)) return
         val g = doc.geoms.getOrNull(a.page)
         if (g == null) {
@@ -294,7 +288,7 @@ class MarksPanel(
                 cv.scale(scale, scale)
                 for (o in store.list) if (o.page == page && RectF.intersects(o.bounds(), r)) o.draw(cv)
                 previews.put(key, bmp)
-                if (iv.tag == key) iv.setImageBitmap(bmp)
+                if (hold.key == key) hold.prev.setImageBitmap(bmp)
             }
         }
     }

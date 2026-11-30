@@ -242,7 +242,11 @@ fun styleDialog(ctx: Context, ui: Ui, a: Annot, live: () -> Unit, onClosed: () -
         section(if (markup) "Colour" else "Line colour")
         col.addView(colorRow(ctx, ui, a.color) { a.color = it; live() })
     }
-    if (a.kind == Kind.INK || a.isShape) {
+    if (a.kind == Kind.SYMBOL) {
+        section("Symbol")
+        col.addView(chipRow(ctx, ui, listOf("Check", "Cross", "Dot", "Ring"), a.symbol) { a.symbol = it; live() })
+    }
+    if (a.kind == Kind.INK || a.isShape || a.kind == Kind.SYMBOL) {
         val lo = if (a.marker) 4f else 0.5f
         val hi = if (a.marker) 40f else 30f
         col.addView(sliderRow(ctx, ui, "Thickness", if (a.kind == Kind.RECT || a.kind == Kind.OVAL) 0f else lo, hi, a.width, " pt") { a.width = it; live() })
@@ -461,16 +465,16 @@ private class SignView(ctx: Context, val ui: Ui) : View(ctx) {
     }
 }
 
-fun signatureDialog(ctx: Context, ui: Ui, onSaved: () -> Unit) {
+fun signatureDialog(ctx: Context, ui: Ui, title: String = "Your signature", key: String = "sig", onSaved: () -> Unit) {
     val sv = SignView(ctx, ui)
     val box = LinearLayout(ctx)
     box.orientation = LinearLayout.VERTICAL
     box.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0)
-    val hint = ui.label("Sign with your finger. It is saved on this device and reused.", 13f, ui.sub)
+    val hint = ui.label("Draw with your finger. It is saved on this device and reused.", 13f, ui.sub)
     hint.setPadding(0, 0, 0, ui.dp(8))
     box.addView(hint)
     box.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(190)))
-    val d = AlertDialog.Builder(ctx).setTitle("Your signature").setView(box)
+    val d = AlertDialog.Builder(ctx).setTitle(title).setView(box)
         .setPositiveButton("Save", null)
         .setNeutralButton("Clear", null)
         .setNegativeButton("Cancel", null).create()
@@ -492,7 +496,7 @@ fun signatureDialog(ctx: Context, ui: Ui, onSaved: () -> Unit) {
         }
         val scale = 1f / max(maxX - minX, 1f)
         val norm = strokes.map { s -> s.map { PointF((it.x - minX) * scale, (it.y - minY) * scale) } }
-        Prefs.setSignature(norm)
+        Prefs.setSignature(norm, key)
         d.dismiss()
         onSaved()
     }

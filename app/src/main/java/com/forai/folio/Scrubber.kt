@@ -49,7 +49,10 @@ object MarkKinds {
         Kind.TEXT -> "Text box"
         Kind.NOTE -> "Note"
         Kind.IMAGE -> "Picture"
+        Kind.SYMBOL -> "Stamp"
     }
+
+    fun nameOf(a: Annot) = if (a.kind == Kind.SYMBOL) arrayOf("Check mark", "Cross", "Dot", "Circle")[a.symbol.coerceIn(0, 3)] else nameOf(a.kind)
 
     fun summarize(list: List<Annot>): Map<Int, Int> {
         val m = HashMap<Int, Int>()

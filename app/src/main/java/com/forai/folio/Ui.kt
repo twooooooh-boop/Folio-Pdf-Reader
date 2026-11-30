@@ -87,7 +87,7 @@ class Ui(val ctx: Context) {
 enum class Ic {
     SELECT, PEN, MARKER, ERASER, RECT, OVAL, LINE, ARROW, TEXT, NOTE, SIGN, UNDO, REDO, SEARCH, PAGES, LIST,
     MORE, SAVE, CLOSE, UP, DOWN, OPEN, MOON, COPY, TRASH, ROTATE, EXTRACT, PLUS, CHECK, UNDERLINE, STRIKE, EDIT,
-    IMAGE, STYLE, ALIGN_L, ALIGN_C, ALIGN_R, BOOK, SCROLL
+    IMAGE, STYLE, ALIGN_L, ALIGN_C, ALIGN_R, BOOK, SCROLL, STAMP, SCAN, CAMERA, CROP, WAND
 }
 
 /** Simple geometric icons drawn on a 24x24 grid. */
@@ -303,6 +303,33 @@ class IconDrawable(val ic: Ic, var color: Int) : Drawable() {
                 line(c, 9.5f, 8f, 14.5f, 8f)
                 line(c, 9.5f, 12f, 14.5f, 12f)
                 line(c, 9.5f, 16f, 12.5f, 16f)
+            }
+            Ic.STAMP -> {
+                poly(c, true, 10f, 3.5f, 14f, 3.5f, 14f, 10f, 17.5f, 10f, 17.5f, 14f, 6.5f, 14f, 6.5f, 10f, 10f, 10f)
+                line(c, 5f, 18f, 19f, 18f)
+                line(c, 8f, 21f, 16f, 21f)
+            }
+            Ic.SCAN -> {
+                poly(c, false, 4f, 9f, 4f, 4f, 9f, 4f)
+                poly(c, false, 15f, 4f, 20f, 4f, 20f, 9f)
+                poly(c, false, 20f, 15f, 20f, 20f, 15f, 20f)
+                poly(c, false, 9f, 20f, 4f, 20f, 4f, 15f)
+                line(c, 7.5f, 12f, 16.5f, 12f)
+            }
+            Ic.CAMERA -> {
+                poly(c, true, 3.5f, 8f, 8f, 8f, 9.5f, 5.5f, 14.5f, 5.5f, 16f, 8f, 20.5f, 8f, 20.5f, 19f, 3.5f, 19f)
+                c.drawCircle(12f, 13.2f, 3.4f, p)
+            }
+            Ic.CROP -> {
+                poly(c, false, 6f, 2.5f, 6f, 18f, 21.5f, 18f)
+                poly(c, false, 2.5f, 6f, 18f, 6f, 18f, 21.5f)
+            }
+            Ic.WAND -> {
+                line(c, 5f, 19f, 15f, 9f)
+                line(c, 14f, 5f, 14f, 8f)
+                line(c, 19f, 10f, 16f, 10f)
+                line(c, 17.5f, 6.5f, 16f, 8f)
+                line(c, 9f, 5f, 9f, 7f)
             }
             Ic.ALIGN_L -> {
                 line(c, 4f, 6f, 20f, 6f)

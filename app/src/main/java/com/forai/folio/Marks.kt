@@ -98,6 +98,7 @@ class MarksPanel(
                 "${len.roundToInt()} pt long, ${"%.1f".format(a.width)} pt thick"
             }
             Kind.IMAGE -> "${b.width().roundToInt()} × ${b.height().roundToInt()} pt\n${((a.image?.size ?: 0) / 1024)} KB"
+            Kind.SYMBOL -> "${b.width().roundToInt()} × ${b.height().roundToInt()} pt"
         }
     }
 
@@ -194,7 +195,7 @@ class MarksPanel(
         val meta = card.findViewWithTag<TextView>("meta")
         val loc = card.findViewWithTag<TextView>("loc")
         dot.background = ui.rounded(MarkKinds.colorOf(a.kind), 6)
-        title.text = MarkKinds.nameOf(a.kind)
+        title.text = MarkKinds.nameOf(a)
         body.text = detail(a)
         meta.text = (if (pages.size > 1) "Page ${a.page + 1} · " else "") + position(a)
         loc.setOnClickListener {

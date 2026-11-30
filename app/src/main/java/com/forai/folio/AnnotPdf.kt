@@ -229,6 +229,7 @@ object AnnotPdf {
         d.setBoolean("FolioBold", a.bold)
         d.setBoolean("FolioItalic", a.italic)
         d.setInt("FolioAlign", a.align)
+        d.setInt("FolioSymbol", a.symbol)
         d.setFloat("FolioBorder", a.border)
         d.setInt("FolioBorderColor", a.borderColor)
         if (a.text.isNotEmpty()) d.setString("Contents", a.text)
@@ -456,6 +457,53 @@ object AnnotPdf {
                 })
                 return d
             }
+            Kind.SYMBOL -> {
+                val r = a.rects[0]
+                val d = base("Stamp", a, ur)
+                val w = r.width()
+                val h = r.height()
+                fun pt(nx: Float, ny: Float) = g.toUser(r.left + nx * w, r.top + ny * h)
+                d.setItem("AP", ap(pdd, box) { cs, _ ->
+                    cs.setStrokingColor(cr, cg, cb)
+                    cs.setNonStrokingColor(cr, cg, cb)
+                    cs.setLineWidth(a.width)
+                    cs.setLineCapStyle(1)
+                    cs.setLineJoinStyle(1)
+                    when (a.symbol) {
+                        0 -> {
+                            val p1 = pt(0.16f, 0.54f)
+                            val p2 = pt(0.40f, 0.80f)
+                            val p3 = pt(0.86f, 0.22f)
+                            cs.moveTo(p1.x, p1.y)
+                            cs.lineTo(p2.x, p2.y)
+                            cs.lineTo(p3.x, p3.y)
+                            cs.stroke()
+                        }
+                        1 -> {
+                            val a1 = pt(0.2f, 0.2f)
+                            val a2 = pt(0.8f, 0.8f)
+                            val b1 = pt(0.8f, 0.2f)
+                            val b2 = pt(0.2f, 0.8f)
+                            cs.moveTo(a1.x, a1.y)
+                            cs.lineTo(a2.x, a2.y)
+                            cs.stroke()
+                            cs.moveTo(b1.x, b1.y)
+                            cs.lineTo(b2.x, b2.y)
+                            cs.stroke()
+                        }
+                        2 -> {
+                            ellipse(cs, g.userRect(RectF(r.left + 0.12f * w, r.top + 0.12f * h, r.right - 0.12f * w, r.bottom - 0.12f * h)))
+                            cs.fill()
+                        }
+                        else -> {
+                            val hw = a.width / 2
+                            ellipse(cs, g.userRect(RectF(r.left + hw + 0.06f * w, r.top + hw + 0.06f * h, r.right - hw - 0.06f * w, r.bottom - hw - 0.06f * h)))
+                            cs.stroke()
+                        }
+                    }
+                })
+                return d
+            }
             Kind.IMAGE -> {
                 val bytes = a.image ?: return null
                 val r = a.rects[0]
@@ -556,6 +604,7 @@ object AnnotPdf {
         a.italic = d.getBoolean("FolioItalic", false)
         a.align = d.getInt("FolioAlign", 0)
         a.border = d.getFloat("FolioBorder", 0f)
+        a.symbol = d.getInt("FolioSymbol", 0)
         a.borderColor = d.getInt("FolioBorderColor", Color.BLACK)
         a.text = d.getString("Contents") ?: ""
         val rect = nums(d.getDictionaryObject("Rect"))
@@ -583,11 +632,11 @@ object AnnotPdf {
                     j += 8
                 }
             }
-            Kind.RECT, Kind.OVAL, Kind.TEXT, Kind.NOTE, Kind.IMAGE -> {
+            Kind.RECT, Kind.OVAL, Kind.TEXT, Kind.NOTE, Kind.IMAGE, Kind.SYMBOL -> {
                 if (rect.size < 4) return null
                 val r = g.dispRect(rect[0], rect[1], rect[2], rect[3])
                 // Remove the padding added when writing (1pt, plus half the stroke for shapes).
-                val inset = if (kind == Kind.RECT || kind == Kind.OVAL) 1f + a.width / 2 else 1f
+                val inset = if (kind == Kind.RECT || kind == Kind.OVAL || kind == Kind.SYMBOL) 1f + a.width / 2 else 1f
                 r.inset(inset, inset)
                 a.rects.add(r)
                 if (kind == Kind.IMAGE) {

@@ -33,7 +33,7 @@ import kotlin.math.pow
 
 enum class ViewMode { SCROLL, BOOK }
 
-enum class Tool { VIEW, SELECT, PEN, MARKER, ERASER, RECT, OVAL, LINE, ARROW, TEXT, NOTE, SIGN }
+enum class Tool { VIEW, SELECT, PEN, MARKER, ERASER, RECT, OVAL, LINE, ARROW, TEXT, NOTE, SIGN, STAMP }
 
 class TextSel(val page: Int, var a: Int, var b: Int, val words: List<Word>) {
     val lo get() = min(a, b)
@@ -1001,7 +1001,7 @@ class PdfView(ctx: Context) : View(ctx) {
                 host?.onTapEmpty()
             }
             Tool.SELECT -> select(if (pg >= 0 && p != null) store?.topAt(pg, p.x, p.y, tol) else null)
-            Tool.TEXT, Tool.NOTE, Tool.SIGN -> if (pg >= 0 && p != null) host?.onPlace(tool, pg, p.x, p.y)
+            Tool.TEXT, Tool.NOTE, Tool.SIGN, Tool.STAMP -> if (pg >= 0 && p != null) host?.onPlace(tool, pg, p.x, p.y)
             else -> {}
         }
     }
@@ -1113,8 +1113,8 @@ class PdfView(ctx: Context) : View(ctx) {
                 else -> PointF(b.right, b.top)
             }
             var nb = RectF(min(fixed.x, p.x), min(fixed.y, p.y), max(fixed.x, p.x), max(fixed.y, p.y))
-            if (a.kind == Kind.IMAGE) {
-                // pictures keep their proportions
+            if (a.kind == Kind.IMAGE || a.kind == Kind.SYMBOL) {
+                // pictures and symbols keep their proportions
                 val aspect = b.height() / max(b.width(), 1f)
                 val w = max(abs(p.x - fixed.x), 12f)
                 val h = w * aspect

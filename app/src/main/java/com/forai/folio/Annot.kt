@@ -25,7 +25,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-enum class Kind { INK, HIGHLIGHT, UNDERLINE, STRIKE, RECT, OVAL, LINE, ARROW, TEXT, NOTE, IMAGE }
+enum class Kind { INK, HIGHLIGHT, UNDERLINE, STRIKE, RECT, OVAL, LINE, ARROW, TEXT, NOTE, IMAGE, SYMBOL }
 
 private object Shared {
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -63,6 +63,7 @@ class Annot(var page: Int, val kind: Kind) {
     var align = 0             // text: 0 left, 1 centre, 2 right
     var border = 0f           // text box outline width
     var borderColor = Color.BLACK
+    var symbol = 0            // SYMBOL: 0 check, 1 cross, 2 dot, 3 ring
     var image: ByteArray? = null
     private var bmp: Bitmap? = null
 
@@ -91,6 +92,7 @@ class Annot(var page: Int, val kind: Kind) {
         italic = o.italic
         align = o.align
         border = o.border
+        symbol = o.symbol
         borderColor = o.borderColor
         if (image !== o.image) bmp = null
         image = o.image
@@ -117,7 +119,7 @@ class Annot(var page: Int, val kind: Kind) {
             add(r.right, r.bottom)
         }
         if (first) return b
-        val pad = if (isLinear || kind == Kind.RECT || kind == Kind.OVAL) width / 2 else 0f
+        val pad = if (isLinear || kind == Kind.RECT || kind == Kind.OVAL || kind == Kind.SYMBOL) width / 2 else 0f
         b.inset(-pad, -pad)
         return b
     }
@@ -370,6 +372,35 @@ class Annot(var page: Int, val kind: Kind) {
                 layout().draw(c)
                 c.restore()
             }
+            Kind.SYMBOL -> {
+                val r = rects.firstOrNull() ?: return
+                p.style = Paint.Style.STROKE
+                p.color = color
+                p.strokeWidth = width
+                p.strokeCap = Paint.Cap.ROUND
+                p.strokeJoin = Paint.Join.ROUND
+                val w = r.width()
+                val h = r.height()
+                when (symbol) {
+                    0 -> {
+                        val path = Shared.path
+                        path.reset()
+                        path.moveTo(r.left + 0.16f * w, r.top + 0.54f * h)
+                        path.lineTo(r.left + 0.40f * w, r.top + 0.80f * h)
+                        path.lineTo(r.left + 0.86f * w, r.top + 0.22f * h)
+                        c.drawPath(path, p)
+                    }
+                    1 -> {
+                        c.drawLine(r.left + 0.2f * w, r.top + 0.2f * h, r.left + 0.8f * w, r.top + 0.8f * h, p)
+                        c.drawLine(r.left + 0.8f * w, r.top + 0.2f * h, r.left + 0.2f * w, r.top + 0.8f * h, p)
+                    }
+                    2 -> {
+                        p.style = Paint.Style.FILL
+                        c.drawOval(RectF(r.left + 0.12f * w, r.top + 0.12f * h, r.right - 0.12f * w, r.bottom - 0.12f * h), p)
+                    }
+                    else -> c.drawOval(RectF(r.left + width / 2 + 0.06f * w, r.top + width / 2 + 0.06f * h, r.right - width / 2 - 0.06f * w, r.bottom - width / 2 - 0.06f * h), p)
+                }
+            }
             Kind.IMAGE -> {
                 val r = rects.firstOrNull() ?: return
                 val b = bitmap()
@@ -434,6 +465,7 @@ class Annot(var page: Int, val kind: Kind) {
             a.italic = o.optBoolean("italic")
             a.align = o.optInt("align", 0)
             a.border = o.optDouble("border", 0.0).toFloat()
+            a.symbol = o.optInt("symbol", 0)
             a.borderColor = o.optInt("borderColor", Color.BLACK)
             val img = o.optString("img", "")
             if (img.isNotEmpty()) a.image = Base64.decode(img, Base64.NO_WRAP)
@@ -464,7 +496,7 @@ class Annot(var page: Int, val kind: Kind) {
         o.put("text", text).put("font", fontSize.toDouble())
         o.put("fill", fill).put("fillA", fillAlpha.toDouble()).put("dash", dash).put("radius", radius.toDouble())
         o.put("ends", ends).put("family", family).put("bold", bold).put("italic", italic).put("align", align)
-        o.put("border", border.toDouble()).put("borderColor", borderColor)
+        o.put("border", border.toDouble()).put("borderColor", borderColor).put("symbol", symbol)
         image?.let { o.put("img", Base64.encodeToString(it, Base64.NO_WRAP)) }
         val ss = JSONArray()
         for (s in strokes) {

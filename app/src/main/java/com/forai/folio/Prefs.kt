@@ -67,8 +67,10 @@ object Prefs {
     }
 
     /** Saved signature: strokes normalised to a 0..1 box (aspect ratio kept in the last slot). */
-    fun signature(): List<List<PointF>>? {
-        val s = sp.getString("sig", null) ?: return null
+    private fun sigKey(key: String) = if (key == "sig") "sig" else "sig_$key"
+
+    fun signature(key: String = "sig"): List<List<PointF>>? {
+        val s = sp.getString(sigKey(key), null) ?: return null
         return try {
             val a = JSONArray(s)
             val out = ArrayList<List<PointF>>()
@@ -88,9 +90,9 @@ object Prefs {
         }
     }
 
-    fun setSignature(strokes: List<List<PointF>>?) {
+    fun setSignature(strokes: List<List<PointF>>?, key: String = "sig") {
         if (strokes == null) {
-            sp.edit().remove("sig").apply()
+            sp.edit().remove(sigKey(key)).apply()
             return
         }
         val a = JSONArray()
@@ -102,6 +104,6 @@ object Prefs {
             }
             a.put(st)
         }
-        sp.edit().putString("sig", a.toString()).apply()
+        sp.edit().putString(sigKey(key), a.toString()).apply()
     }
 }

@@ -76,6 +76,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private lateinit var widthLabel: TextView
     private lateinit var pageLabel: TextView
     private lateinit var scrubber: PageScrubber
+    private lateinit var stampBar: TextView
+    private var stampDef: Stamps.Def? = null
     private lateinit var modeBtn: ImageView
     private lateinit var selBar: LinearLayout
     private lateinit var annotBar: LinearLayout
@@ -105,6 +107,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         const val REQ_EXTRACT = 4
         const val REQ_IMAGE = 5
         const val REQ_SAVEAS = 6
+        const val REQ_SCAN = 7
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -290,6 +293,12 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         selBar.addView(barBtn(Ic.UNDERLINE) { markup(Kind.UNDERLINE) })
         selBar.addView(barBtn(Ic.STRIKE) { markup(Kind.STRIKE) })
         selBar.addView(barBtn(Ic.CLOSE) { pdf.clearTextSelection() })
+        stampBar = ui.label("", 13f, Color.WHITE, true)
+        stampBar.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10))
+        stampBar.background = ui.rounded(0xE6202633.toInt(), 22)
+        stampBar.visibility = View.GONE
+        stampBar.setOnClickListener { openStamps() }
+        floatRow.addView(stampBar, floatingParams())
         floatRow.addView(selBar, floatingParams())
 
         annotBar = floatingBar()
@@ -345,6 +354,9 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         addTool(tools, Tool.NOTE, Ic.NOTE)
         tools.addView(ui.icon(Ic.IMAGE) { pickImage() }, toolLp())
         addTool(tools, Tool.SIGN, Ic.SIGN)
+        val stampBtn = ui.icon(Ic.STAMP) { if (pdf.tool == Tool.STAMP) setTool(Tool.VIEW) else openStamps() }
+        toolButtons[Tool.STAMP] = stampBtn
+        tools.addView(stampBtn, toolLp())
         addTool(tools, Tool.ERASER, Ic.ERASER)
         val hs = android.widget.HorizontalScrollView(this)
         hs.isHorizontalScrollBarEnabled = false
@@ -413,6 +425,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         sub.setPadding(0, ui.dp(6), 0, ui.dp(24))
         col.addView(sub)
         col.addView(ui.button("Open a PDF", true) { pickPdf(REQ_OPEN) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        col.addView(ui.button("Scan to PDF") { startScan() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also { it.topMargin = ui.dp(10) })
         val rec = Prefs.recents()
         if (rec.isNotEmpty()) {
             val h = ui.label("Recent", 13f, ui.sub, true)
@@ -523,6 +536,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             REQ_EXTRACT -> writeExtract(uri)
             REQ_IMAGE -> addImage(uri)
             REQ_SAVEAS -> writeSaveAs(uri)
+            REQ_SCAN -> if (data?.getStringExtra("mode") == "append") mergeFrom(uri, null) else open(uri)
         }
     }
 
@@ -926,6 +940,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun showMenu(anchor: View) {
         val m = PopupMenu(this, anchor)
         m.menu.add(0, 1, 0, "Open PDF…")
+        m.menu.add(0, 13, 0, "Scan to PDF…")
         if (doc != null) {
             m.menu.add(0, 2, 0, "Contents")
             m.menu.add(0, 3, 0, "Go to page…")
@@ -939,6 +954,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         }
         m.menu.add(0, 8, 0, if (Prefs.keepAwake) "Keep screen on: on" else "Keep screen on: off")
         m.menu.add(0, 10, 0, "Clear saved signature")
+        m.menu.add(0, 14, 0, "Clear saved initials")
         m.setOnMenuItemClickListener { it ->
             when (it.itemId) {
                 1 -> pickPdf(REQ_OPEN)
@@ -965,6 +981,11 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                 10 -> {
                     Prefs.setSignature(null)
                     toast("Signature cleared")
+                }
+                13 -> startScan()
+                14 -> {
+                    Prefs.setSignature(null, "initials")
+                    toast("Initials cleared")
                 }
             }
             true
@@ -1100,6 +1121,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun setTool(t: Tool) {
         if (t != Tool.VIEW && !canEdit()) return
         if (t != Tool.VIEW && !chrome) setChrome(true)
+        stampBar.visibility = if (t == Tool.STAMP) View.VISIBLE else View.GONE
         pdf.tool = t
         for ((k, b) in toolButtons) {
             val on = k == t || (k == Tool.RECT && t in listOf(Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW))
@@ -1116,6 +1138,22 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             else -> if (pdf.selected == null) propsBar.visibility = View.GONE
         }
         if (t == Tool.SIGN && Prefs.signature() == null) signatureDialog(this, ui) { toast("Tap the page to place your signature") }
+    }
+
+    private fun openStamps() {
+        if (!canEdit()) return
+        showStampPicker(this, ui) { def ->
+            stampDef = def
+            setTool(Tool.STAMP)
+            stampBar.text = "Stamping: ${def.label}  ·  tap the page  ·  tap here to change"
+        }
+    }
+
+    private fun startScan() {
+        val i = Intent(this, ScanActivity::class.java)
+        i.putExtra("hasDoc", doc != null)
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, REQ_SCAN)
     }
 
     private fun pickShape(v: View) {
@@ -1304,6 +1342,16 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                 val left = x.coerceIn(0f, g.dispW - 20f)
                 val top = y.coerceIn(0f, g.dispH - 20f)
                 a.rects.add(RectF(left, top, left + 20f, top + 20f))
+                store.add(a)
+            }
+            Tool.STAMP -> {
+                val def = stampDef ?: return
+                val a = Stamps.create(def, page, x, y, g.dispW, g.dispH)
+                if (a == null) {
+                    toast("Draw your initials first")
+                    openStamps()
+                    return
+                }
                 store.add(a)
             }
             Tool.SIGN -> {

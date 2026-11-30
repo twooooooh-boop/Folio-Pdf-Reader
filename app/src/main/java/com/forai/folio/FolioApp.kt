@@ -24,6 +24,7 @@ class FolioApp : Application() {
             try {
                 File(cacheDir, "work").deleteRecursively()
                 File(cacheDir, "share").deleteRecursively()
+                File(cacheDir, "scan").listFiles()?.forEach { if (it.name.startsWith("out_")) it.delete() }
             } catch (_: Exception) {
             }
         }

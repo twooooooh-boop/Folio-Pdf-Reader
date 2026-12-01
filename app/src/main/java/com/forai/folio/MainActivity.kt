@@ -110,6 +110,12 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private var pendingCopyFile: File? = null
     private var pendingExtract: List<Int> = emptyList()
     private val draftRunnable = Runnable { writeDraft() }
+    private var recoveryStale = false
+    private var recoverFlag = false
+    private var searchCase = false
+    private var searchWord = false
+    private lateinit var searchOpts: LinearLayout
+    private lateinit var searchPage: TextView
 
     companion object {
         const val REQ_OPEN = 1
@@ -120,6 +126,9 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         const val REQ_SAVEAS = 6
         const val REQ_SCAN = 7
         const val REQ_TREE = 8
+
+        /** Page changes are undoable for files up to this size; bigger ones would need too much storage. */
+        const val UNDO_MAX = 150L * 1024 * 1024
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -170,7 +179,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         super.onPause()
         srcUri?.let { Prefs.setLastPage(it.toString(), pdf.currentPage) }
         Bg.ui.removeCallbacks(draftRunnable)
-        if (doc != null && store.dirty) writeDraft()
+        if (doc != null && isDirty()) writeDraft()
     }
 
     override fun onDestroy() {
@@ -332,6 +341,35 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         searchBar.addView(ui.icon(Ic.DOWN, ui.text, 40) { stepHit(1) })
         searchBar.addView(ui.icon(Ic.CLOSE, ui.text, 40) { closeSearch() })
         topStack.addView(searchBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(48)))
+
+        // search options: match case, whole word, results list
+        searchOpts = LinearLayout(this)
+        searchOpts.gravity = Gravity.CENTER_VERTICAL
+        searchOpts.setBackgroundColor(ui.bar)
+        searchOpts.setPadding(ui.dp(8), 0, ui.dp(12), 0)
+        searchOpts.visibility = View.GONE
+        val caseBtn = ui.label("Match case", 12f, if (searchCase) ui.accent else ui.sub, true)
+        val wordBtn = ui.label("Whole word", 12f, if (searchWord) ui.accent else ui.sub, true)
+        val listBtn = ui.label("Results list", 12f, ui.accent, true)
+        for (b in listOf(caseBtn, wordBtn, listBtn)) b.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
+        caseBtn.setOnClickListener {
+            searchCase = !searchCase
+            caseBtn.setTextColor(if (searchCase) ui.accent else ui.sub)
+            if (searchInput.text.isNotBlank()) runSearch()
+        }
+        wordBtn.setOnClickListener {
+            searchWord = !searchWord
+            wordBtn.setTextColor(if (searchWord) ui.accent else ui.sub)
+            if (searchInput.text.isNotBlank()) runSearch()
+        }
+        listBtn.setOnClickListener { showSearchResults() }
+        searchPage = ui.label("", 12f, ui.sub)
+        searchPage.gravity = Gravity.END
+        searchOpts.addView(caseBtn)
+        searchOpts.addView(wordBtn)
+        searchOpts.addView(listBtn)
+        searchOpts.addView(searchPage, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topStack.addView(searchOpts, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(36)))
 
         // document area
         val area = FrameLayout(this)
@@ -669,13 +707,26 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         if (doc != null && password == null) confirmLeave { doOpen(uri, null) } else doOpen(uri, password)
     }
 
-    private fun doOpen(uri: Uri, password: String?) {
+    private fun doOpen(uri: Uri, password: String?, recover: Boolean = false) {
+        val rf = recoveryPdf(uri)
+        if (!recover && password == null && rf.exists() && rf.length() > 64) {
+            AlertDialog.Builder(this).setTitle("Recover unsaved changes?")
+                .setMessage("Folio closed before your page changes to ${queryName(uri) ?: "this file"} were saved. Recover them?")
+                .setPositiveButton("Recover") { _, _ -> doOpen(uri, null, true) }
+                .setNegativeButton("Discard") { _, _ ->
+                    dropRecovery(uri)
+                    doOpen(uri, null)
+                }
+                .setNeutralButton("Cancel", null).show()
+            return
+        }
+        recoverFlag = recover
         val busy = busyDialog(this, ui, "Opening…")
         Bg.io.execute {
             var d: PdfDoc? = null
             var err: Throwable? = null
             try {
-                d = PdfDoc.open(applicationContext, uri, password)
+                d = PdfDoc.open(applicationContext, if (recover) Uri.fromFile(rf) else uri, password)
             } catch (t: Throwable) {
                 err = t
             }
@@ -686,6 +737,11 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                     return@post
                 }
                 when {
+                    err != null && recover -> {
+                        dropRecovery(uri)
+                        toast("Couldn't recover those changes. Opening the saved file instead.")
+                        doOpen(uri, null)
+                    }
                     err is NeedPassword -> askPassword(uri, false)
                     err is BadPassword -> askPassword(uri, true)
                     err != null -> {
@@ -721,7 +777,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         store.list.clear()
         store.clearHistory()
         store.list.addAll(d.imported)
-        structDirty = false
+        structDirty = recoverFlag
+        recoverFlag = false
         val df = draftFile(uri)
         if (df.exists()) {
             try {
@@ -776,20 +833,58 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         Bg.ui.postDelayed(draftRunnable, 700)
     }
 
+    private fun recoveryPdf(uri: Uri): File {
+        val dir = File(filesDir, "recovery")
+        dir.mkdirs()
+        return File(dir, uri.toString().hashCode().toString() + ".pdf")
+    }
+
+    private fun dropRecovery(uri: Uri) {
+        val rf = recoveryPdf(uri)
+        rf.delete()
+        File(rf.path + ".tmp").delete()
+        draftFile(uri).delete()
+    }
+
+    private fun scheduleRecovery() {
+        recoveryStale = true
+        Bg.ui.removeCallbacks(draftRunnable)
+        Bg.ui.postDelayed(draftRunnable, 1500)
+    }
+
+    /**
+     * Keeps a working copy of the pages plus the marks, so nothing is lost if Folio is killed. The marks file is
+     * written after the pages file, so the two always belong together.
+     */
     private fun writeDraft() {
         val uri = srcUri ?: return
-        if (structDirty) return
+        val d = doc ?: return
         val f = draftFile(uri)
-        if (store.list.isEmpty() && !store.dirty) {
+        val rf = recoveryPdf(uri)
+        if (!structDirty && store.list.isEmpty() && !store.dirty) {
             f.delete()
             return
         }
+        val needPdf = structDirty && recoveryStale
+        if (structDirty && !needPdf && !rf.exists()) return
+        if (needPdf) recoveryStale = false
         val json = store.toJson()
         Bg.io.execute {
+            var ok = true
             try {
+                if (needPdf) {
+                    val tmp = File(rf.path + ".tmp")
+                    d.saveWorking(tmp)
+                    if (!tmp.renameTo(rf)) {
+                        tmp.copyTo(rf, overwrite = true)
+                        tmp.delete()
+                    }
+                }
                 f.writeText(json)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
+                ok = false
             }
+            if (!ok && needPdf) Bg.ui.post { recoveryStale = true }
         }
     }
 
@@ -900,7 +995,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             Bg.ui.post {
                 busy.dismiss()
                 if (err != null) error("Couldn't save the new file", err) else {
-                    srcUri?.let { draftFile(it).delete() }
+                    srcUri?.let { dropRecovery(it) }
                     srcUri = uri
                     docName = queryName(uri) ?: docName
                     titleView.text = docName
@@ -917,6 +1012,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     }
 
     private fun refreshSaveBadge() {
+        if (doc != null && !isDirty()) srcUri?.let { dropRecovery(it) }
         (saveBtn.drawable as? IconDrawable)?.let {
             it.badge = doc != null && isDirty()
             it.invalidateSelf()
@@ -1154,6 +1250,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             return
         }
         searchBar.visibility = View.VISIBLE
+        searchOpts.visibility = View.VISIBLE
         searchInput.requestFocus()
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(searchInput, 0)
     }
@@ -1162,6 +1259,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         redactAllBtn.visibility = View.GONE
         searchToken++
         searchBar.visibility = View.GONE
+        searchOpts.visibility = View.GONE
+        searchPage.text = ""
         searchCount.text = ""
         pdf.hits = emptyList()
         pdf.hitIndex = -1
@@ -1178,7 +1277,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         searchCount.text = "Searching…"
         val startPage = pdf.currentPage
         Bg.io.execute {
-            val hits = d.search(q) { token != searchToken }
+            val hits = d.search(q, searchCase, searchWord) { token != searchToken }
             Bg.ui.post {
                 if (token != searchToken) return@post
                 pdf.hits = hits
@@ -1197,6 +1296,19 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         }
     }
 
+    private fun showSearchResults() {
+        if (pdf.hits.isEmpty()) {
+            toast("Search for something first")
+            return
+        }
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(searchInput.windowToken, 0)
+        showSearchResultsDialog(this, ui, pdf.hits, pdf.hitIndex) { i ->
+            pdf.hitIndex = i
+            gotoHit()
+            pdf.refresh()
+        }
+    }
+
     private fun stepHit(delta: Int) {
         val n = pdf.hits.size
         if (n == 0) return
@@ -1207,6 +1319,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun gotoHit() {
         val h = pdf.hits.getOrNull(pdf.hitIndex) ?: return
         searchCount.text = "${pdf.hitIndex + 1}/${pdf.hits.size}"
+        val here = pdf.hits.count { it.page == h.page }
+        searchPage.text = "Page ${h.page + 1}: $here match${if (here == 1) "" else "es"}"
         val r = RectF(h.rects[0])
         for (x in h.rects) r.union(x)
         pdf.showRect(h.page, r)
@@ -1686,21 +1800,31 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     private fun formEdit(block: () -> Unit) {
         val d = doc ?: return
+        val undoable = d.sourceSize <= UNDO_MAX
+        val marksBefore = if (undoable) store.snapshotMarks() else null
+        val bmBefore = if (undoable) snapshotBookmarks() else null
         val busy = busyDialog(this, ui, "Updating…")
         Bg.io.execute {
             var err: Throwable? = null
+            var snap: File? = null
             try {
+                if (undoable) snap = d.snapshot()
                 d.editForm(block)
             } catch (t: Throwable) {
                 err = t
             }
             Bg.ui.post {
                 busy.dismiss()
-                if (err != null) error("Couldn't update the field", err) else {
+                val sn = snap
+                if (err != null) {
+                    sn?.delete()
+                    error("Couldn't update the field", err)
+                } else {
                     structDirty = true
                     refreshSaveBadge()
                     pdf.clearCaches()
                     pdf.refresh()
+                    if (sn != null && marksBefore != null && bmBefore != null) recordStep(sn, marksBefore, bmBefore) else scheduleRecovery()
                 }
             }
         }
@@ -2057,31 +2181,107 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         p.show()
     }
 
-    private fun pageOp(label: String, structural: Boolean, work: (PdfDoc) -> Unit, after: () -> Unit) {
-        if (!canEdit()) return
+    private fun snapshotBookmarks() = bookmarks.map { Pair(it.page, it.name) }
+
+    private fun restoreBookmarks(l: List<Pair<Int, String>>) {
+        bookmarks = ArrayList(l.map { Bookmark(it.first, it.second) })
+        saveBookmarks()
+    }
+
+    /** Adds a finished page change to the undo history, next to the mark edits. */
+    private fun recordStep(snap: File, marksBefore: List<Pair<Annot, Annot>>, bmBefore: List<Pair<Int, String>>) {
+        val step = PageStep(snap, marksBefore, store.snapshotMarks(), bmBefore, snapshotBookmarks())
+        scheduleRecovery()
+        store.addPageStep(AnnotStore.Cmd({ runStep(step, true) }, { runStep(step, false) }, true, { step.release() }))
+    }
+
+    /** Undoes or redoes one page change by putting the saved pages, marks and bookmarks back. */
+    private fun runStep(step: PageStep, undo: Boolean) {
         val d = doc ?: return
-        val busy = busyDialog(this, ui, label)
+        store.busy = true
+        val busy = busyDialog(this, ui, if (undo) "Undoing…" else "Redoing…")
         Bg.io.execute {
             var err: Throwable? = null
             try {
-                work(d)
+                if (undo && step.after == null) step.after = d.snapshot()
+                val f = (if (undo) step.before else step.after) ?: throw IOException("Nothing to restore")
+                d.restore(f)
             } catch (t: Throwable) {
                 err = t
             }
             Bg.ui.post {
                 busy.dismiss()
+                store.busy = false
+                if (err != null) {
+                    error("Couldn't undo that", err)
+                } else {
+                    store.restoreMarks(if (undo) step.marksBefore else step.marksAfter)
+                    restoreBookmarks(if (undo) step.bmBefore else step.bmAfter)
+                    structDirty = true
+                    scheduleRecovery()
+                    refreshSaveBadge()
+                    pagesPanel?.reload()
+                    pdf.clearCaches()
+                    pdf.structureChanged()
+                    scrubber.count = d.pageCount
+                    onPage(min(pdf.currentPage, d.pageCount - 1), d.pageCount)
+                    refreshMarks()
+                }
+            }
+        }
+    }
+
+    private fun pageOp(label: String, structural: Boolean, work: (PdfDoc) -> Unit, after: () -> Unit) {
+        if (!canEdit()) return
+        val d = doc ?: return
+        val undoable = d.sourceSize <= UNDO_MAX
+        val marksBefore = if (undoable) store.snapshotMarks() else null
+        val bmBefore = if (undoable) snapshotBookmarks() else null
+        val busy = busyDialog(this, ui, label)
+        Bg.io.execute {
+            var err: Throwable? = null
+            var snap: File? = null
+            try {
+                if (undoable) snap = d.snapshot()
+                work(d)
+            } catch (t: Throwable) {
+                err = t
+                val s = snap
+                // A change that failed halfway is rolled back so the document is never left half edited.
+                if (s != null && t !is NeedPassword && t !is BadPassword) {
+                    try {
+                        d.restore(s)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            Bg.ui.post {
+                busy.dismiss()
+                val sn = snap
                 if (err is NeedPassword || err is BadPassword) {
+                    sn?.delete()
                     toast("Password required")
-                } else if (err != null) error("Couldn't complete that", err) else {
+                } else if (err != null) {
+                    sn?.delete()
+                    error("Couldn't complete that", err)
+                } else {
                     structDirty = true
                     refreshSaveBadge()
                     srcUri?.let { draftFile(it).delete() }
+                    store.keepHistory = sn != null
                     after()
+                    store.keepHistory = false
                     pdf.clearCaches()
                     if (structural) pdf.structureChanged() else pdf.refresh()
                     scrubber.count = d.pageCount
                     onPage(min(pdf.currentPage, d.pageCount - 1), d.pageCount)
                     refreshMarks()
+                    if (sn != null && marksBefore != null && bmBefore != null) {
+                        recordStep(sn, marksBefore, bmBefore)
+                    } else {
+                        scheduleRecovery()
+                        toast("This file is too large to undo page changes")
+                    }
                 }
             }
         }
@@ -2105,7 +2305,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             return
         }
         AlertDialog.Builder(this).setTitle("Delete ${pages.size} page${if (pages.size > 1) "s" else ""}?")
-            .setMessage("Marks on those pages are removed too. You can undo this only by closing without saving.")
+            .setMessage("Marks on those pages are removed too. You can bring them back with undo.")
             .setPositiveButton("Delete") { _, _ ->
                 pageOp("Deleting…", true, { it.deletePages(pages) }) {
                     for (p in pages.sortedDescending()) store.pageDeleted(p)

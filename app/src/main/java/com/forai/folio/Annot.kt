@@ -553,7 +553,8 @@ class Annot(var page: Int, val kind: Kind) {
 
 /** The list of annotations plus undo/redo. */
 class AnnotStore {
-    class Cmd(val undo: () -> Unit, val redo: () -> Unit)
+    /** [page] marks a page-structure step (its undo and redo run in the background); [drop] frees what it holds. */
+    class Cmd(val undo: () -> Unit, val redo: () -> Unit, val page: Boolean = false, val drop: (() -> Unit)? = null)
 
     val list = ArrayList<Annot>()
     private val undoStack = ArrayList<Cmd>()
@@ -561,14 +562,50 @@ class AnnotStore {
     var onChange: (() -> Unit)? = null
     var dirty = false
 
+    /** True while a page undo or redo is running, so a second tap can't start another one. */
+    var busy = false
+
+    /** When true, the page helpers below keep the undo history instead of clearing it. */
+    var keepHistory = false
+
     val canUndo get() = undoStack.isNotEmpty()
     val canRedo get() = redoStack.isNotEmpty()
 
     private fun push(c: Cmd) {
         undoStack.add(c)
+        dropAll(redoStack)
         redoStack.clear()
+        trimPageSteps()
         dirty = true
         onChange?.invoke()
+    }
+
+    private fun dropAll(l: List<Cmd>) {
+        for (c in l) try {
+            c.drop?.invoke()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Keeps only the newest few page steps, because each one holds a copy of the document. */
+    private fun trimPageSteps() {
+        val keep = 8
+        var extra = undoStack.count { it.page } - keep
+        if (extra <= 0) return
+        var cut = -1
+        for (i in undoStack.indices) {
+            if (undoStack[i].page) {
+                extra--
+                if (extra == 0) {
+                    cut = i
+                    break
+                }
+            }
+        }
+        if (cut < 0) return
+        val old = undoStack.subList(0, cut + 1)
+        dropAll(old)
+        old.clear()
     }
 
     fun add(a: Annot) {
@@ -612,7 +649,7 @@ class AnnotStore {
     }
 
     fun undo() {
-        if (undoStack.isEmpty()) return
+        if (busy || undoStack.isEmpty()) return
         val c = undoStack.removeAt(undoStack.lastIndex)
         c.undo()
         redoStack.add(c)
@@ -621,7 +658,7 @@ class AnnotStore {
     }
 
     fun redo() {
-        if (redoStack.isEmpty()) return
+        if (busy || redoStack.isEmpty()) return
         val c = redoStack.removeAt(redoStack.lastIndex)
         c.redo()
         undoStack.add(c)
@@ -630,8 +667,26 @@ class AnnotStore {
     }
 
     fun clearHistory() {
+        dropAll(undoStack)
+        dropAll(redoStack)
         undoStack.clear()
         redoStack.clear()
+    }
+
+    /** Records a page step (delete, move, rotate, crop, redact, watermark, form edit...) in the same history as the marks. */
+    fun addPageStep(c: Cmd) = push(c)
+
+    fun snapshotMarks(): List<Pair<Annot, Annot>> = list.map { Pair(it, it.copy()) }
+
+    /** Puts the same mark objects back exactly as they were in [state]. */
+    fun restoreMarks(state: List<Pair<Annot, Annot>>) {
+        list.clear()
+        for ((a, s) in state) {
+            a.assign(s)
+            list.add(a)
+        }
+        dirty = true
+        onChange?.invoke()
     }
 
     fun forPage(p: Int) = list.filter { it.page == p }
@@ -687,7 +742,7 @@ class AnnotStore {
     }
 
     private fun afterStructure() {
-        clearHistory()
+        if (!keepHistory) clearHistory()
         dirty = true
         onChange?.invoke()
     }

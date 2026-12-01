@@ -46,7 +46,7 @@ class FormWidget(val field: PDField, val r: RectF, val page: Int)
 class LinkItem(val r: RectF, val uri: String?, val page: Int?)
 class PageExtras(val widgets: List<FormWidget>, val links: List<LinkItem>)
 class OutlineEntry(val title: String, val page: Int, val depth: Int)
-class SearchHit(val page: Int, val rects: List<RectF>)
+class SearchHit(val page: Int, val rects: List<RectF>, val snippet: String = "", val mStart: Int = 0, val mEnd: Int = 0)
 
 class NeedPassword : Exception()
 class BadPassword : Exception()
@@ -232,7 +232,13 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
         return pt
     }
 
-    fun search(q: String, cancelled: () -> Boolean): List<SearchHit> {
+    private fun isWordChar(c: Char): Boolean {
+        if (c == '_' || Character.isLetterOrDigit(c)) return true
+        val t = Character.getType(c)
+        return t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt()
+    }
+
+    fun search(q: String, matchCase: Boolean = false, wholeWord: Boolean = false, cancelled: () -> Boolean): List<SearchHit> {
         val out = ArrayList<SearchHit>()
         if (q.isBlank()) return out
         for (i in 0 until pageCount) {
@@ -249,17 +255,27 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
             val hay = sb.toString()
             var from = 0
             while (true) {
-                val at = hay.indexOf(q, from, ignoreCase = true)
+                val at = hay.indexOf(q, from, ignoreCase = !matchCase)
                 if (at < 0) break
                 val end = at + q.length
+                from = max(end, at + 1)
+                if (wholeWord) {
+                    if (at > 0 && isWordChar(hay[at - 1])) continue
+                    if (end < hay.length && isWordChar(hay[end])) continue
+                }
                 val rs = ArrayList<RectF>()
                 for ((k, w) in words.withIndex()) {
                     val ws = starts[k]
                     val we = ws + w.text.length
                     if (we > at && ws < end) rs.add(w.r)
                 }
-                if (rs.isNotEmpty()) out.add(SearchHit(i, rs))
-                from = max(end, at + 1)
+                if (rs.isNotEmpty()) {
+                    val s0 = max(0, at - 36)
+                    val e0 = min(hay.length, end + 56)
+                    val lead = if (s0 > 0) "…" else ""
+                    val tail = if (e0 < hay.length) "…" else ""
+                    out.add(SearchHit(i, rs, lead + hay.substring(s0, e0) + tail, lead.length + (at - s0), lead.length + (end - s0)))
+                }
             }
         }
         return out
@@ -387,6 +403,44 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
         if (old != src) old.delete()
         openRenderer()
         computeGeoms()
+    }
+
+    // ---------------------------------------------------------------- undo support and working copy
+
+    private var liveFile: File? = null
+
+    /** Saves the current pages to a file so a page change can be undone later. */
+    fun snapshot(): File = synchronized(plock) {
+        val f = File(dir, "snap${System.nanoTime()}.pdf")
+        pdd.save(f)
+        f
+    }
+
+    /** Writes the current pages (without marks) to [out], for crash recovery. */
+    fun saveWorking(out: File) = synchronized(plock) {
+        pdd.save(out)
+    }
+
+    /** Replaces the document's pages with those saved in [f] by [snapshot], then refreshes the rendering. */
+    fun restore(f: File) = synchronized(plock) {
+        val live = File(dir, "live${System.nanoTime()}.pdf")
+        f.copyTo(live, overwrite = true)
+        val nd = try {
+            PDDocument.load(live, "", MemoryUsageSetting.setupMixed(24L * 1024 * 1024))
+        } catch (e: Throwable) {
+            live.delete()
+            throw e
+        }
+        val old = pdd
+        val oldLive = liveFile
+        pdd = nd
+        liveFile = live
+        try {
+            old.close()
+        } catch (_: Exception) {
+        }
+        oldLive?.delete()
+        rebuild()
     }
 
     fun rotatePage(i: Int, delta: Int) = synchronized(plock) {

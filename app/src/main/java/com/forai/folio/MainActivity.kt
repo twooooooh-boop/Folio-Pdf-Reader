@@ -31,6 +31,7 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.provider.OpenableColumns
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -203,11 +204,61 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             setTool(Tool.VIEW)
             return true
         }
-        if (doc != null && isDirty()) {
-            confirmLeave { finish() }
+        if (doc != null && !chrome) {
+            setChrome(true)
+            return true
+        }
+        if (doc != null) {
+            askClose()
             return true
         }
         return false
+    }
+
+    /** Back or Escape on an open document closes it, after asking. From the home screen, Back leaves the app. */
+    private fun askClose() {
+        if (doc == null) return
+        val b = AlertDialog.Builder(this).setTitle("Close document?")
+        if (isDirty()) {
+            b.setMessage("$docName has changes that aren't saved.")
+                .setPositiveButton("Save and close") { _, _ -> saveInPlace { closeNow() } }
+                .setNegativeButton("Close without saving") { _, _ ->
+                    srcUri?.let { draftFile(it).delete() }
+                    store.dirty = false
+                    structDirty = false
+                    refreshSaveBadge()
+                    closeNow()
+                }
+                .setNeutralButton("Cancel", null)
+        } else {
+            b.setMessage(docName)
+                .setPositiveButton("Close") { _, _ -> closeNow() }
+                .setNegativeButton("Cancel", null)
+        }
+        b.show()
+    }
+
+    private fun closeNow() {
+        val d = doc
+        doc = null
+        if (d != null) Bg.io.execute { d.close() }
+        pdf.setDocument(null, store, 0)
+        store.list.clear()
+        store.clearHistory()
+        store.dirty = false
+        structDirty = false
+        bookmarks = ArrayList()
+        srcUri = null
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        showHome()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            handleBack()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun isDirty() = store.dirty || structDirty
@@ -709,18 +760,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             .setNeutralButton("Cancel", null).show()
     }
 
-    private fun closeDocument() {
-        confirmLeave {
-            val d = doc
-            doc = null
-            if (d != null) Bg.io.execute { d.close() }
-            pdf.setDocument(null, store, 0)
-            store.list.clear()
-            srcUri = null
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            showHome()
-        }
-    }
+    private fun closeDocument() = askClose()
 
     // ------------------------------------------------------------------ drafts
 

@@ -147,6 +147,10 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         }
         handleIntent(intent)
         showCrashIfAny()
+        if (!Prefs.tourShown && intent?.data == null && intent?.action != Intent.ACTION_SEND) {
+            Prefs.tourShown = true
+            showTour(this)
+        }
     }
 
     override fun onNewIntent(i: Intent) {
@@ -389,6 +393,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         pdf.host = this
         pdf.night = Prefs.night
         pdf.presetMode(try { ViewMode.valueOf(Prefs.viewMode) } catch (_: Exception) { ViewMode.SCROLL })
+        pdf.presetSpread(Prefs.spread)
         area.addView(pdf, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         home = buildHome()
         area.addView(home, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -1190,6 +1195,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             m.menu.add(0, 11, 0, "Marks list…")
             m.menu.add(0, 19, 0, "Comments list…")
             m.menu.add(0, 12, 0, if (pdf.mode == ViewMode.BOOK) "Switch to scroll view" else "Switch to book view")
+            m.menu.add(0, 21, 0, if (Prefs.spread) "Two pages side by side: on" else "Two pages side by side: off")
+            m.menu.add(0, 20, 0, if (pdf.autoSpeed > 0f) "Stop auto-scroll" else "Auto-scroll…")
             m.menu.add(0, 4, 0, if (Prefs.night) "Night mode: on" else "Night mode: off")
             m.menu.add(0, 5, 0, "Save a copy…")
             m.menu.add(0, 6, 0, "Share")
@@ -1201,6 +1208,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             m.menu.add(0, 16, 0, "More tools…")
         }
         m.menu.add(0, 15, 0, "Settings")
+        m.menu.add(0, 22, 0, "Quick tour")
         m.menu.add(0, 18, 0, "Report a problem…")
         m.menu.add(0, 8, 0, if (Prefs.keepAwake) "Keep screen on: on" else "Keep screen on: off")
         m.menu.add(0, 10, 0, "Clear saved signature")
@@ -1228,6 +1236,9 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                     if (pgs.isEmpty()) toast("No marks yet") else openMarks(pgs)
                 }
                 12 -> toggleMode()
+                20 -> if (pdf.autoSpeed > 0f) pdf.stopAuto() else autoScrollDialog()
+                21 -> toggleSpread()
+                22 -> showTour(this)
                 19 -> openComments()
                 10 -> {
                     Prefs.setSignature(null)
@@ -1508,6 +1519,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     override fun onPage(page: Int, count: Int) {
         pageLabel.text = "${page + 1} / $count"
+        pdf.contentDescription = "Page ${page + 1} of $count"
         scrubber.count = count
         scrubber.current = page
         updateBookmarkUi()
@@ -1516,6 +1528,33 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun updateModeIcon() {
         val book = pdf.mode == ViewMode.BOOK
         modeBtn.setImageDrawable(IconDrawable(if (book) Ic.BOOK else Ic.SCROLL, if (book) ui.accent else ui.text))
+        modeBtn.contentDescription = if (book) "Switch to scroll view" else "Switch to book view"
+    }
+
+    private fun autoScrollDialog() {
+        if (doc == null) return
+        if (pdf.mode != ViewMode.SCROLL) {
+            toast("Auto-scroll works in scroll view")
+            return
+        }
+        val names = arrayOf("Slow", "Medium", "Fast", "Very fast", "Stop")
+        val speeds = floatArrayOf(20f, 45f, 85f, 150f, 0f)
+        AlertDialog.Builder(this).setTitle("Auto-scroll")
+            .setItems(names) { _, i ->
+                if (speeds[i] <= 0f) {
+                    pdf.stopAuto()
+                } else if (pdf.startAuto(speeds[i])) {
+                    toast("Tap the page to stop")
+                }
+            }.show()
+    }
+
+    private fun toggleSpread() {
+        Prefs.spread = !Prefs.spread
+        pdf.setSpread(Prefs.spread)
+        if (!Prefs.spread) toast("One page at a time")
+        else if (pdf.spreadActive) toast("Two pages side by side")
+        else toast("Two pages show in book view when the screen is wider than tall")
     }
 
     private fun toggleMode() {
@@ -2047,6 +2086,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         } catch (_: Exception) {
             ViewMode.SCROLL
         }
+        pdf.setSpread(Prefs.spread)
         if (doc != null && m != pdf.mode) pdf.setMode(m) else pdf.presetMode(m)
         updateModeIcon()
         if (doc == null) showHome()

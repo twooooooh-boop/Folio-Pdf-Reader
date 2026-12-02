@@ -52,10 +52,31 @@ class Ui(val ctx: Context) {
         v.setImageDrawable(IconDrawable(ic, color))
         val pad = dp(10)
         v.setPadding(pad, pad, pad, pad)
-        v.layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
+        val side = if (Prefs.bigTargets) size + 8 else size
+        v.layoutParams = LinearLayout.LayoutParams(dp(side), dp(side))
+        v.contentDescription = describe(ic)
         v.background = ripple(null)
         if (onClick != null) v.setOnClickListener { onClick() }
         return v
+    }
+
+    /** Spoken name of an icon for screen readers. */
+    fun describe(ic: Ic): String = when (ic) {
+        Ic.UP -> "Previous"
+        Ic.DOWN -> "Next"
+        Ic.LIST -> "Contents and lists"
+        Ic.MORE -> "More"
+        Ic.MOON -> "Night mode"
+        Ic.PAGES -> "Pages"
+        Ic.SCROLL -> "Switch to book view"
+        Ic.BOOK -> "Switch to scroll view"
+        Ic.WAND -> "Magic clean"
+        Ic.ALIGN_L -> "Align left"
+        Ic.ALIGN_C -> "Align centre"
+        Ic.ALIGN_R -> "Align right"
+        Ic.OPEN -> "Open"
+        Ic.SELECT -> "Select tool"
+        else -> ic.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
     }
 
     fun label(t: String, size: Float = 14f, color: Int = text, bold: Boolean = false): TextView {

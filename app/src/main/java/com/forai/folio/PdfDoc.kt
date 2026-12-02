@@ -37,6 +37,7 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import java.io.File
 import java.io.IOException
+import java.text.Normalizer
 import kotlin.math.max
 import kotlin.math.min
 
@@ -239,9 +240,54 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
         return t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt()
     }
 
+    /** Search text after folding: same letters in different spellings compare equal. [map] points each folded char back at the original. */
+    private class Folded(val text: String, val map: IntArray)
+
+    private val foldCache = java.util.concurrent.ConcurrentHashMap<Char, String>()
+
+    /**
+     * Makes text comparable across spellings that PDFs and keyboards disagree on: composed and split Indic vowel
+     * signs (Bengali, Hindi), joiners, Arabic diacritics and tatweel, Arabic presentation forms and the Persian
+     * yeh / kaf. Plain Latin text is left alone, so accents there still count.
+     */
+    private fun fold(s: String, matchCase: Boolean): Folded {
+        val sb = StringBuilder(s.length + 8)
+        var map = IntArray(s.length + 8)
+        var n = 0
+        for (j in s.indices) {
+            val c = s[j]
+            if (c.code < 0x300 || Character.isSurrogate(c)) {
+                if (n == map.size) map = map.copyOf(n * 2)
+                map[n++] = j
+                sb.append(if (matchCase) c else Character.toLowerCase(c))
+                continue
+            }
+            val d = foldCache.getOrPut(c) { Normalizer.normalize(c.toString(), Normalizer.Form.NFKD) }
+            for (ch in d) {
+                val code = ch.code
+                if (code == 0x200C || code == 0x200D || code == 0x200E || code == 0x200F || code == 0x00AD || code == 0x0640 ||
+                    code == 0xFEFF || code in 0x202A..0x202E || code in 0x2066..0x2069 || code in 0x064B..0x065F ||
+                    code == 0x0670 || code in 0xFE00..0xFE0F
+                ) continue
+                val m = when (code) {
+                    0x06CC, 0x0649 -> 0x064A
+                    0x06A9 -> 0x0643
+                    0x06BE -> 0x0647
+                    else -> code
+                }.toChar()
+                if (n == map.size) map = map.copyOf(n * 2)
+                map[n++] = j
+                sb.append(if (matchCase) m else Character.toLowerCase(m))
+            }
+        }
+        return Folded(sb.toString(), map.copyOf(n))
+    }
+
     fun search(q: String, matchCase: Boolean = false, wholeWord: Boolean = false, onProgress: ((Int, Int) -> Unit)? = null, cancelled: () -> Boolean): List<SearchHit> {
         val out = ArrayList<SearchHit>()
         if (q.isBlank()) return out
+        val fq = fold(q, matchCase).text
+        if (fq.isEmpty()) return out
         for (i in 0 until pageCount) {
             if (cancelled()) break
             if (i % 20 == 0) onProgress?.invoke(i, pageCount)
@@ -255,16 +301,20 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
                 sb.append(w.text)
             }
             val hay = sb.toString()
+            val fh = fold(hay, matchCase)
+            val fhay = fh.text
             var from = 0
             while (true) {
-                val at = hay.indexOf(q, from, ignoreCase = !matchCase)
-                if (at < 0) break
-                val end = at + q.length
-                from = max(end, at + 1)
+                val fat = fhay.indexOf(fq, from)
+                if (fat < 0) break
+                val fend = fat + fq.length
+                from = max(fend, fat + 1)
                 if (wholeWord) {
-                    if (at > 0 && isWordChar(hay[at - 1])) continue
-                    if (end < hay.length && isWordChar(hay[end])) continue
+                    if (fat > 0 && isWordChar(fhay[fat - 1])) continue
+                    if (fend < fhay.length && isWordChar(fhay[fend])) continue
                 }
+                val at = fh.map[fat]
+                val end = fh.map[fend - 1] + 1
                 val rs = ArrayList<RectF>()
                 for ((k, w) in words.withIndex()) {
                     val ws = starts[k]

@@ -14,17 +14,20 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.RectF
+import android.os.Bundle
 import android.util.LruCache
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.OverScroller
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.max
@@ -76,6 +79,9 @@ class PdfView(ctx: Context) : View(ctx) {
 
         /** How many marks are selected together (0 when the group was cleared). */
         fun onGroupChanged(count: Int) {}
+
+        /** Auto-scroll started or stopped (it also stops by itself at the end of the document or when the page is tapped). */
+        fun onAutoScroll(on: Boolean) {}
     }
 
     var host: Host? = null
@@ -120,6 +126,18 @@ class PdfView(ctx: Context) : View(ctx) {
         private set
     private var insetTop = 0f
     private var insetBottom = 0f
+
+    /** Two-page spread: wanted by the user (book view only) and actually in effect (wide enough screen). */
+    private var spreadPref = false
+    private var two = false
+    private var slotOff = 0
+
+    /** Auto-scroll speed in dp per second; 0 means off. */
+    var autoSpeed = 0f
+        private set
+    private var autoLast = 0L
+    private var touching = false
+    private var penStroke = false
     private var flashAnnot: Annot? = null
     private var flashStart = 0L
 
@@ -210,6 +228,10 @@ class PdfView(ctx: Context) : View(ctx) {
         }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (autoSpeed > 0f) {
+                stopAuto()
+                return true
+            }
             onTap(e.x, e.y)
             return true
         }
@@ -270,11 +292,16 @@ class PdfView(ctx: Context) : View(ctx) {
         const val GAP = 10f
         const val PADX = 6f
         const val TILE = 512
+
+        /** Set once a stylus has touched the screen, so a resting palm or finger can be ignored while drawing. */
+        @Volatile
+        var stylusSeen = false
     }
 
     // ------------------------------------------------------------------ public API
 
     fun setDocument(d: PdfDoc?, s: AnnotStore?, page: Int) {
+        stopAuto()
         cancelInteraction()
         doc = d
         store = s
@@ -305,7 +332,7 @@ class PdfView(ctx: Context) : View(ctx) {
         flinger.forceFinished(true)
         panAnim?.cancel()
         anim?.cancel()
-        if (mode == ViewMode.BOOK) panX = width / 2f - (p + 0.5f) * slotW * ppp
+        if (mode == ViewMode.BOOK) panX = width / 2f - centerOf(spreadOf(p)) * ppp
         else panY = insetTop - (docY[p] - GAP / 2) * ppp
         clamp()
         invalidate()
@@ -350,6 +377,7 @@ class PdfView(ctx: Context) : View(ctx) {
     fun setMode(m: ViewMode) {
         if (m == mode) return
         val keep = currentPage
+        stopAuto()
         cancelInteraction()
         anim?.cancel()
         panAnim?.cancel()
@@ -386,87 +414,109 @@ class PdfView(ctx: Context) : View(ctx) {
         panAnim = v
     }
 
-    /** Book view: settle on a whole page after a swipe. */
+    /** Book view: settle on a whole page (or spread) after a swipe. */
     private fun snapToPage(vx: Float) {
         val n = docY.size
         if (n == 0) return
-        val slot = slotW * ppp
-        val pos = (width / 2f - panX) / slot - 0.5f
+        val total = spreadTotal()
+        val pos = spreadPos(p = ppp)
         var target = Math.round(pos)
-        if (vx < -700f) target = kotlin.math.floor(pos.toDouble()).toInt() + 1
-        else if (vx > 700f) target = kotlin.math.ceil(pos.toDouble()).toInt() - 1
-        target = target.coerceIn(0, n - 1)
-        animatePanX(width / 2f - (target + 0.5f) * slot)
+        if (vx < -700f) target = floor(pos.toDouble()).toInt() + 1
+        else if (vx > 700f) target = ceil(pos.toDouble()).toInt() - 1
+        target = target.coerceIn(0, total - 1)
+        animatePanX(width / 2f - centerOf(target) * ppp)
     }
 
-    fun select(a: Annot?) {
-        if (selected === a && group.isEmpty()) return
-        group.clear()
-        if (a == null) multiMode = false else if (multiMode) group.add(a)
-        selected = a
-        host?.onAnnotSelected(a)
-        host?.onGroupChanged(0)
+    // A "spread" is what one screen shows in book view: one page, or two facing pages when [two] is on.
+    // With two pages up, an empty slot is placed before page 1 so the cover sits alone on the right.
+
+    private fun spreadOf(p: Int) = if (two) (p + 1) / 2 else p
+
+    private fun pageOfSpread(k: Int) = if (two) max(2 * k - 1, 0) else k
+
+    private fun centerOf(k: Int) = if (two) (2 * k + 1) * slotW else (k + 0.5f) * slotW
+
+    private fun spreadTotal() = if (two) (docY.size + 2) / 2 else docY.size
+
+    /** Where the middle of the screen is, counted in spreads (a whole number means exactly on one). */
+    private fun spreadPos(p: Float): Float {
+        val cx = (width / 2f - panX) / p
+        return if (two) (cx / slotW - 1f) / 2f else cx / slotW - 0.5f
+    }
+
+    fun setSpread(v: Boolean) {
+        if (v == spreadPref) return
+        spreadPref = v
+        if (mode != ViewMode.BOOK || doc == null) return
+        val keep = currentPage
+        cancelInteraction()
+        anim?.cancel()
+        panAnim?.cancel()
+        flinger.forceFinished(true)
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+        cache.evictAll()
+        pending.clear()
+        relayout()
+        goToPage(keep)
         invalidate()
     }
 
-    /** Everything that is selected: the whole group in multi mode, otherwise the single mark. */
-    fun selection(): List<Annot> = if (multiMode && group.isNotEmpty()) group.toList() else listOfNotNull(selected)
-
-    fun startMulti() {
-        val s = selected ?: return
-        multiMode = true
-        group.clear()
-        group.add(s)
-        host?.onGroupChanged(1)
-        invalidate()
+    fun presetSpread(v: Boolean) {
+        spreadPref = v
     }
 
-    fun stopMulti() {
-        multiMode = false
-        group.clear()
-        host?.onGroupChanged(0)
-        invalidate()
-    }
+    /** Whether two pages are on screen at once right now. */
+    val spreadActive get() = two
 
-    fun selectGroup(items: List<Annot>) {
-        if (items.isEmpty()) {
-            select(null)
-            return
+    // ------------------------------------------------------------------ auto-scroll
+
+    private val autoTick = object : Runnable {
+        override fun run() {
+            if (autoSpeed <= 0f || doc == null) return
+            val now = System.nanoTime()
+            val dt = ((now - autoLast) / 1_000_000_000f).coerceIn(0f, 0.1f)
+            autoLast = now
+            if (!touching && flinger.isFinished) {
+                val minY = min(height - insetBottom - totalH * ppp, insetTop)
+                panY -= autoSpeed * density * dt
+                if (panY <= minY + 0.5f) {
+                    panY = minY
+                    clamp()
+                    invalidate()
+                    stopAuto()
+                    host?.onMessage("End of document")
+                    return
+                }
+                clamp()
+                invalidate()
+            }
+            postOnAnimation(this)
         }
-        multiMode = items.size > 1
-        group.clear()
-        if (multiMode) group.addAll(items)
-        selected = items.last()
-        host?.onAnnotSelected(selected)
-        host?.onGroupChanged(group.size)
-        invalidate()
     }
 
-    fun selectAllOnPage(pg: Int) {
-        val items = store?.forPage(pg) ?: return
-        if (items.isEmpty()) return
-        selectGroup(items)
-    }
-
-    private fun toggleGroup(a: Annot?) {
-        if (a == null) return
-        if (!group.remove(a)) group.add(a)
-        selected = group.lastOrNull()
-        if (group.isEmpty()) multiMode = false
-        host?.onAnnotSelected(selected)
-        host?.onGroupChanged(group.size)
-        invalidate()
-    }
-
-    fun clearTextSelection() {
-        if (textSel != null) {
-            textSel = null
-            host?.onTextSelection(null)
-            invalidate()
+    /** Starts scrolling by itself at [dpPerSecond]. Only scroll view can do this; returns false otherwise. */
+    fun startAuto(dpPerSecond: Float): Boolean {
+        if (doc == null || mode != ViewMode.SCROLL || dpPerSecond <= 0f) return false
+        flinger.forceFinished(true)
+        val wasOff = autoSpeed <= 0f
+        autoSpeed = dpPerSecond
+        autoLast = System.nanoTime()
+        if (wasOff) {
+            removeCallbacks(autoTick)
+            postOnAnimation(autoTick)
+            host?.onAutoScroll(true)
         }
+        return true
     }
 
-    fun refresh() = invalidate()
+    fun stopAuto() {
+        if (autoSpeed <= 0f) return
+        autoSpeed = 0f
+        removeCallbacks(autoTick)
+        host?.onAutoScroll(false)
+    }
 
     fun viewCenterOnPage(pg: Int): PointF {
         val p = toPage(pg, width / 2f, height / 2f)
@@ -495,14 +545,17 @@ class PdfView(ctx: Context) : View(ctx) {
         maxW = mw
         maxH = mh
         slotW = mw + 2 * PADX
+        two = mode == ViewMode.BOOK && spreadPref && n > 1 && width > height
+        slotOff = if (two) 1 else 0
         if (mode == ViewMode.BOOK) {
             for (i in 0 until n) {
-                dxs[i] = i * slotW + PADX + (mw - pw[i]) / 2
+                dxs[i] = (i + slotOff) * slotW + PADX + (mw - pw[i]) / 2
                 docY[i] = GAP + (mh - ph[i]) / 2
             }
-            contentW = n * slotW
+            contentW = if (two) ((n + 2) / 2 * 2) * slotW else n * slotW
             totalH = mh + 2 * GAP
-            fit = if (width > 0 && height > 0) min(width / slotW, max(height - insetTop - insetBottom, 1f) / totalH) else 1f
+            val across = if (two) 2f * slotW else slotW
+            fit = if (width > 0 && height > 0) min(width / across, max(height - insetTop - insetBottom, 1f) / totalH) else 1f
         } else {
             var y = GAP
             for (i in 0 until n) {
@@ -586,8 +639,8 @@ class PdfView(ctx: Context) : View(ctx) {
     private fun pageAt(sx: Float, sy: Float): Int {
         val p = ppp
         if (mode == ViewMode.BOOK) {
-            val i = ((sx - panX) / (slotW * p)).toInt()
-            if (i < 0 || i >= docY.size) return -1
+            val i = ((sx - panX) / (slotW * p)).toInt() - slotOff
+            if (sx < panX || i < 0 || i >= docY.size) return -1
             val t = panY + docY[i] * p
             val l = panX + dxs[i] * p
             return if (sy in t..(t + ph[i] * p) && sx in l..(l + pw[i] * p)) i else -1
@@ -851,7 +904,10 @@ class PdfView(ctx: Context) : View(ctx) {
         val mid = height / 2f
         var found = currentPage
         if (mode == ViewMode.BOOK) {
-            if (docY.isNotEmpty()) found = ((width / 2f - panX) / (slotW * p)).toInt().coerceIn(0, docY.size - 1)
+            if (docY.isNotEmpty()) {
+                val k = Math.round(spreadPos(p)).coerceIn(0, spreadTotal() - 1)
+                found = pageOfSpread(k).coerceIn(0, docY.size - 1)
+            }
         } else for (i in docY.indices) {
             val t = panY + docY[i] * p
             val b = t + ph[i] * p
@@ -890,14 +946,22 @@ class PdfView(ctx: Context) : View(ctx) {
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (doc == null) return false
-        scaleDetector.onTouchEvent(e)
+        if (!(penStroke && e.pointerCount > 1)) scaleDetector.onTouchEvent(e)
         val act = e.actionMasked
+        if (e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) stylusSeen = true
         if (act == MotionEvent.ACTION_DOWN) {
+            touching = true
             panAnim?.cancel()
             flingHandled = false
             multi = false
             parent?.requestDisallowInterceptTouchEvent(true)
         }
+        if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+            touching = false
+            autoLast = System.nanoTime()
+        }
+        // A palm resting on the screen while the pen draws must not turn the stroke into a pinch.
+        if (penStroke && e.pointerCount > 1 && act != MotionEvent.ACTION_CANCEL) return true
         if (e.pointerCount > 1 || scaleDetector.isInProgress) {
             if (!multi) {
                 multi = true
@@ -917,9 +981,18 @@ class PdfView(ctx: Context) : View(ctx) {
             return true
         }
         if (scrubTouch(e)) return true
-        return when (tool) {
-            Tool.PEN, Tool.MARKER, Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW, Tool.REDACT -> drawTouch(e)
-            Tool.ERASER -> eraseTouch(e)
+        val drawing = when (tool) {
+            Tool.PEN, Tool.MARKER, Tool.RECT, Tool.OVAL, Tool.LINE, Tool.ARROW, Tool.REDACT, Tool.ERASER -> true
+            else -> false
+        }
+        // With a stylus in use, fingers scroll and zoom instead of drawing (palm rejection).
+        val fingerPans = drawing && Prefs.palmRejection && stylusSeen && cur == null &&
+            e.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS && e.getToolType(0) != MotionEvent.TOOL_TYPE_ERASER
+        if (act == MotionEvent.ACTION_DOWN) penStroke = drawing && !fingerPans && e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
+        if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) penStroke = false
+        return when {
+            drawing && !fingerPans && tool == Tool.ERASER -> eraseTouch(e)
+            drawing && !fingerPans -> drawTouch(e)
             else -> {
                 val r = gestures.onTouchEvent(e)
                 if (selecting) selectionTouch(e)
@@ -1305,7 +1378,34 @@ class PdfView(ctx: Context) : View(ctx) {
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        removeCallbacks(autoTick)
+        autoSpeed = 0f
         renderExec.shutdownNow()
+    }
+
+    // ------------------------------------------------------------------ accessibility
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (doc == null) return
+        info.isScrollable = true
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+    }
+
+    override fun performAccessibilityAction(action: Int, args: Bundle?): Boolean {
+        val n = doc?.pageCount ?: 0
+        if (n > 0) {
+            if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
+                goToPage(min(pageOfSpread(spreadOf(currentPage) + 1), n - 1))
+                return true
+            }
+            if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
+                goToPage(max(pageOfSpread(spreadOf(currentPage) - 1), 0))
+                return true
+            }
+        }
+        return super.performAccessibilityAction(action, args)
     }
 
     fun clearCaches() {

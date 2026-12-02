@@ -92,9 +92,14 @@ fun settingsDialog(ctx: Context, ui: Ui, version: String, onChanged: () -> Unit)
         Prefs.viewMode = if (it == 1) "BOOK" else "SCROLL"
         onChanged()
     })
+    col.addView(toggleRow(ctx, ui, "Two pages side by side", "Book view on a screen that is wider than tall", Prefs.spread) { Prefs.spread = it; onChanged() })
     col.addView(toggleRow(ctx, ui, "Night mode", "Inverts the pages for dark rooms", Prefs.night) { Prefs.night = it; onChanged() })
     col.addView(toggleRow(ctx, ui, "Keep the screen on", "While a document is open", Prefs.keepAwake) { Prefs.keepAwake = it; onChanged() })
     col.addView(toggleRow(ctx, ui, "Remember where I stopped", "Reopen documents on the last page", Prefs.rememberPage) { Prefs.rememberPage = it })
+
+    section("Pen and screen")
+    col.addView(toggleRow(ctx, ui, "Pen: ignore fingers", "Once a stylus is used, fingers scroll and zoom instead of drawing", Prefs.palmRejection) { Prefs.palmRejection = it })
+    col.addView(toggleRow(ctx, ui, "Larger buttons", "Bigger toolbar buttons, from the next time Folio opens", Prefs.bigTargets) { Prefs.bigTargets = it })
 
     section("Marks")
     val author = fieldRow(ctx, ui, "Author name for comments and marks", Prefs.author)
@@ -366,4 +371,24 @@ fun progressDialog(ctx: Context, ui: Ui, initial: String): Pair<AlertDialog, Tex
     val d = AlertDialog.Builder(ctx).setView(row).setCancelable(false).create()
     d.show()
     return Pair(d, msg)
+}
+
+private val tourSteps = listOf(
+    "Welcome to Folio" to "Open a PDF from the home screen, or from any app with Share or Open with. Everything stays on your device.",
+    "Read your way" to "The book icon beside the page slider switches between scrolling and one page at a time. Pinch or double-tap to zoom. On a wide screen, the menu can show two pages side by side, and Auto-scroll reads for you.",
+    "Mark it up" to "Pen, highlighter, text, notes, stamps and signatures sit in the toolbar. The select tool moves and resizes marks. Undo covers marks and page changes alike.",
+    "Find things" to "Search shows every match with the words around it, grouped by page. Match case and Whole word are under the search bar.",
+    "Safe to leave" to "Tap the floppy icon to save. If Folio closes before you do, your page changes and marks are offered back next time. You can replay this tour from the menu."
+)
+
+/** A short walk through the main ideas, shown once on first launch and again from the menu. */
+fun showTour(ctx: Context, step: Int = 0) {
+    val last = step >= tourSteps.size - 1
+    val (title, msg) = tourSteps[step]
+    val b = AlertDialog.Builder(ctx)
+        .setTitle("$title  (${step + 1}/${tourSteps.size})")
+        .setMessage(msg)
+        .setPositiveButton(if (last) "Done" else "Next") { _, _ -> if (!last) showTour(ctx, step + 1) }
+    if (!last) b.setNegativeButton("Skip", null)
+    b.show()
 }

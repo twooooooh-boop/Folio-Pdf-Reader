@@ -42,6 +42,25 @@ object Prefs {
         get() = sp.getString("mode", "SCROLL") ?: "SCROLL"
         set(v) = sp.edit().putString("mode", v).apply()
 
+    /** Two pages side by side in book view when the screen is wider than tall. */
+    var spread: Boolean
+        get() = sp.getBoolean("spread", false)
+        set(v) = sp.edit().putBoolean("spread", v).apply()
+
+    /** While drawing, ignore fingers once a stylus has been used. */
+    var palmRejection: Boolean
+        get() = sp.getBoolean("palm", true)
+        set(v) = sp.edit().putBoolean("palm", v).apply()
+
+    /** Bigger toolbar buttons (applies the next time Folio opens). */
+    var bigTargets: Boolean
+        get() = sp.getBoolean("bigTargets", false)
+        set(v) = sp.edit().putBoolean("bigTargets", v).apply()
+
+    var tourShown: Boolean
+        get() = sp.getBoolean("tour", false)
+        set(v) = sp.edit().putBoolean("tour", v).apply()
+
     var textStyle: String?
         get() = sp.getString("textstyle", null)
         set(v) = sp.edit().putString("textstyle", v).apply()

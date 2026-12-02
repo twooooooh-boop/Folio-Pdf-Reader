@@ -138,6 +138,7 @@ class PdfView(ctx: Context) : View(ctx) {
     private var autoLast = 0L
     private var touching = false
     private var penStroke = false
+    private var lastPr = 0.5f
     private var flashAnnot: Annot? = null
     private var flashStart = 0L
 
@@ -1075,7 +1076,13 @@ class PdfView(ctx: Context) : View(ctx) {
                 lastX = e.x
                 lastY = e.y
                 when (a.kind) {
-                    Kind.INK -> a.strokes.add(arrayListOf(PointF(p.x, p.y)))
+                    Kind.INK -> {
+                        a.strokes.add(arrayListOf(PointF(p.x, p.y)))
+                        if (Prefs.pressure && tool == Tool.PEN && e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
+                            lastPr = e.pressure.coerceIn(0.05f, 1f)
+                            a.pressures.add(arrayListOf(lastPr))
+                        }
+                    }
                     Kind.LINE, Kind.ARROW -> a.strokes.add(arrayListOf(PointF(p.x, p.y), PointF(p.x, p.y)))
                     else -> a.rects.add(RectF(p.x, p.y, p.x, p.y))
                 }
@@ -1087,14 +1094,14 @@ class PdfView(ctx: Context) : View(ctx) {
                 for (k in 0..n) {
                     val x = if (k < n) e.getHistoricalX(k) else e.x
                     val y = if (k < n) e.getHistoricalY(k) else e.y
-                    extend(a, x, y)
+                    extend(a, x, y, if (k < n) e.getHistoricalPressure(k) else e.pressure)
                 }
             }
             MotionEvent.ACTION_UP -> {
                 val a = cur
                 cur = null
                 if (a != null) {
-                    extend(a, e.x, e.y)
+                    extend(a, e.x, e.y, -1f)
                     commit(a)
                 }
             }
@@ -1104,13 +1111,19 @@ class PdfView(ctx: Context) : View(ctx) {
         return true
     }
 
-    private fun extend(a: Annot, sx: Float, sy: Float) {
+    private fun extend(a: Annot, sx: Float, sy: Float, pr: Float = -1f) {
         val p = toPage(a.page, sx, sy)
         clampToPage(a.page, p)
         when (a.kind) {
             Kind.INK -> {
                 if (hypot(sx - lastX, sy - lastY) >= dp(1.5f)) {
                     a.strokes[0].add(p)
+                    if (a.pressures.isNotEmpty()) {
+                        // smoothed, so the width changes gently instead of in steps
+                        val raw = if (pr < 0f) lastPr else pr.coerceIn(0.05f, 1f)
+                        lastPr = lastPr * 0.6f + raw * 0.4f
+                        a.pressures[0].add(lastPr)
+                    }
                     lastX = sx
                     lastY = sy
                 }

@@ -748,8 +748,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             return
         }
         recoverFlag = recover
-        val big = querySize(uri) > 80L * 1024 * 1024
-        val busy = busyDialog(this, ui, if (big) "Opening a large file…" else "Opening…")
+        val big = querySize(uri) > 30L * 1024 * 1024
+        val busy = busyDialog(this, ui, if (big) "Opening a large file…\nThis can take a little while" else "Opening…")
         Bg.io.execute {
             var d: PdfDoc? = null
             var err: Throwable? = null
@@ -780,6 +780,21 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                 }
             }
         }
+    }
+
+    private fun isLarge(d: PdfDoc) = d.pageCount > 500 || d.sourceSize > 40L * 1024 * 1024
+
+    /** Said once when a big file opens, so slow searches and page changes don't look like a freeze. */
+    private fun warnLarge(d: PdfDoc) {
+        val mb = d.sourceSize / (1024 * 1024)
+        val sb = StringBuilder()
+        sb.append("${d.pageCount} pages, $mb MB.\n\n")
+        sb.append("Reading and marking work as usual. A few things take longer:\n\n")
+        sb.append("• Search reads every page the first time, and shows its progress.\n")
+        sb.append("• Page changes (delete, move, rotate, crop, redact) rewrite the whole file; a progress box stays up until they finish.\n")
+        if (d.sourceSize > UNDO_MAX) sb.append("• Page changes can't be undone in a file this big, so save a copy first if you are unsure.\n")
+        if (d.pageCount > 0 && d.sourceSize / d.pageCount > 1_500_000L) sb.append("• This looks like scanned pages. \"Reduce file size\" when saving a copy makes it much lighter.\n")
+        AlertDialog.Builder(this).setTitle("This is a large file").setMessage(sb.toString()).setPositiveButton("OK", null).show()
     }
 
     private fun askPassword(uri: Uri, wrong: Boolean) {
@@ -817,11 +832,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             }
         }
         store.dirty = df.exists()
-        if (d.sourceSize > 100L * 1024 * 1024 || d.pageCount > 1500) {
-            val mb = d.sourceSize / (1024 * 1024)
-            val undoNote = if (d.sourceSize > UNDO_MAX) " Page changes can't be undone in a file this big." else ""
-            toast("Large file: ${d.pageCount} pages, $mb MB. Searching and page changes can take a while.$undoNote")
-        }
+        if (isLarge(d)) warnLarge(d)
         closeSearch()
         Prefs.addRecent(uri.toString(), docName)
         if (Prefs.keepAwake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -2415,7 +2426,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         val undoable = d.sourceSize <= UNDO_MAX
         val marksBefore = if (undoable) store.snapshotMarks() else null
         val bmBefore = if (undoable) snapshotBookmarks() else null
-        val busy = busyDialog(this, ui, label)
+        val busy = busyDialog(this, ui, if (isLarge(d)) "$label\nLarge file, this can take a while" else label)
         Bg.io.execute {
             var err: Throwable? = null
             var snap: File? = null

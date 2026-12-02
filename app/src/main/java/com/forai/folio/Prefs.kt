@@ -52,6 +52,11 @@ object Prefs {
         get() = sp.getBoolean("palm", true)
         set(v) = sp.edit().putBoolean("palm", v).apply()
 
+    /** Stylus pen strokes get thicker the harder the pen presses. */
+    var pressure: Boolean
+        get() = sp.getBoolean("pressure", true)
+        set(v) = sp.edit().putBoolean("pressure", v).apply()
+
     /** Bigger toolbar buttons (applies the next time Folio opens). */
     var bigTargets: Boolean
         get() = sp.getBoolean("bigTargets", false)

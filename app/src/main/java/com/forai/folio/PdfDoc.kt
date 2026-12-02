@@ -140,8 +140,9 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
 
     private fun computeGeoms() {
         val list = ArrayList<PageGeom>()
-        for (i in 0 until pdd.numberOfPages) list.add(PageGeom.of(pdd.getPage(i)))
+        for (pg in pdd.pages) list.add(PageGeom.of(pg))
         geoms = list
+        pageIdx = null
         val rc = renderer?.pageCount ?: 0
         if (rc != list.size) throw IOException("Page count mismatch ($rc vs ${list.size})")
         gen++
@@ -206,7 +207,7 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
                         val u = tp.unicode ?: ""
                         if (u.isBlank()) {
                             val r0 = rect
-                            if (sb.isNotEmpty() && r0 != null) words.add(Word(sb.toString(), r0))
+                            if (sb.isNotEmpty() && r0 != null) words.add(Word(Indic.fix(sb.toString()), r0))
                             sb = StringBuilder()
                             rect = null
                             continue
@@ -218,7 +219,7 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
                         sb.append(u)
                     }
                     val r1 = rect
-                    if (sb.isNotEmpty() && r1 != null) words.add(Word(sb.toString(), r1))
+                    if (sb.isNotEmpty() && r1 != null) words.add(Word(Indic.fix(sb.toString()), r1))
                 }
             }
             st.setSortByPosition(true)
@@ -348,7 +349,7 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
                 if (out.size > 3000 || depth > 12) return
                 val page = try {
                     val p = item.findDestinationPage(pdd)
-                    if (p == null) -1 else pdd.pages.indexOf(p)
+                    if (p == null) -1 else indexOfPage(p)
                 } catch (e: Exception) {
                     -1
                 }
@@ -366,7 +367,7 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
                 val n = d.retrievePageNumber()
                 if (n >= 0) return n
                 val p = d.page
-                if (p != null) return pdd.pages.indexOf(p)
+                if (p != null) return indexOfPage(p)
             } else if (d is PDNamedDestination) {
                 val pd = pdd.documentCatalog.findNamedDestinationPage(d)
                 if (pd != null) return destPage(pd)
@@ -374,6 +375,20 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
         } catch (_: Exception) {
         }
         return null
+    }
+
+    private var pageIdx: HashMap<Any, Int>? = null
+
+    /** Page number of each page, built in one pass; looking pages up one by one is slow in documents with thousands of pages. */
+    private fun indexOfPage(p: PDPage): Int {
+        var m = pageIdx
+        if (m == null) {
+            m = HashMap()
+            var n = 0
+            for (pg in pdd.pages) m[pg.cosObject] = n++
+            pageIdx = m
+        }
+        return m[p.cosObject] ?: -1
     }
 
     private var formMapCache: HashMap<Any, PDField>? = null
@@ -512,8 +527,9 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
     }
 
     fun rotatePages(pages: List<Int>, delta: Int) = synchronized(plock) {
+        val all = pdd.pages.toList()
         for (i in pages) {
-            val p = pdd.getPage(i)
+            val p = all[i]
             p.rotation = (((p.rotation + delta) % 360) + 360) % 360
         }
         rebuild()
@@ -639,7 +655,8 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
     fun extract(pages: List<Int>, out: File) = synchronized(plock) {
         val nd = PDDocument()
         try {
-            for (i in pages.sorted()) nd.importPage(pdd.getPage(i))
+            val all = pdd.pages.toList()
+            for (i in pages.sorted()) nd.importPage(all[i])
             nd.save(out)
         } finally {
             nd.close()

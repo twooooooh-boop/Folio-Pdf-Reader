@@ -37,6 +37,11 @@ private object Shared {
     val text: TextPaint get() = t.get()!!
 }
 
+/** Stroke width for a pen pressed with [p] (0..1): half pressure gives the nominal width, full pressure about 1.7 times it. */
+fun pressureWidth(base: Float, p: Float): Float = base * (0.3f + 1.4f * p.coerceIn(0f, 1f))
+
+const val PRESSURE_MAX_FACTOR = 1.7f
+
 fun withAlpha(color: Int, a: Float): Int =
     Color.argb((a.coerceIn(0f, 1f) * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
 
@@ -51,6 +56,9 @@ class Annot(var page: Int, val kind: Kind) {
     var alpha = 1f
     var marker = false
     var strokes = ArrayList<ArrayList<PointF>>()
+
+    /** Pen pressure (0..1) for every point of every stroke, same shape as [strokes]; empty when the pen was not pressure sensitive. */
+    var pressures = ArrayList<ArrayList<Float>>()
     var rects = ArrayList<RectF>()
     var text = ""
     var fontSize = 14f
@@ -110,6 +118,32 @@ class Annot(var page: Int, val kind: Kind) {
         image = o.image
         strokes = ArrayList(o.strokes.map { s -> ArrayList(s.map { PointF(it.x, it.y) }) })
         rects = ArrayList(o.rects.map { RectF(it) })
+        pressures = ArrayList(o.pressures.map { ArrayList(it) })
+    }
+
+    val hasPressure: Boolean
+        get() = kind == Kind.INK && strokes.isNotEmpty() && pressures.size == strokes.size &&
+            strokes.indices.all { pressures[it].size == strokes[it].size }
+
+    fun pressureToJson(): JSONArray {
+        val out = JSONArray()
+        for (s in pressures) {
+            val l = JSONArray()
+            for (v in s) l.put((v.coerceIn(0f, 1f) * 100f).toInt())
+            out.put(l)
+        }
+        return out
+    }
+
+    fun pressureFromJson(a: JSONArray?) {
+        pressures = ArrayList()
+        if (a == null) return
+        for (i in 0 until a.length()) {
+            val l = a.optJSONArray(i) ?: continue
+            val s = ArrayList<Float>()
+            for (j in 0 until l.length()) s.add(l.optInt(j, 50) / 100f)
+            pressures.add(s)
+        }
     }
 
     val isLinear get() = kind == Kind.INK || kind == Kind.LINE || kind == Kind.ARROW
@@ -131,7 +165,7 @@ class Annot(var page: Int, val kind: Kind) {
             add(r.right, r.bottom)
         }
         if (first) return b
-        val pad = if (padded && (isLinear || kind == Kind.RECT || kind == Kind.OVAL || kind == Kind.SYMBOL)) width / 2 else 0f
+        val pad = if (padded && (isLinear || kind == Kind.RECT || kind == Kind.OVAL || kind == Kind.SYMBOL)) width / 2 * (if (hasPressure) PRESSURE_MAX_FACTOR else 1f) else 0f
         b.inset(-pad, -pad)
         return b
     }
@@ -305,12 +339,31 @@ class Annot(var page: Int, val kind: Kind) {
                 p.strokeWidth = width
                 p.strokeCap = if (marker) Paint.Cap.SQUARE else Paint.Cap.ROUND
                 p.strokeJoin = Paint.Join.ROUND
-                for (s in strokes) {
+                val variable = hasPressure && !marker && alpha >= 0.99f
+                for ((si, s) in strokes.withIndex()) {
                     if (s.isEmpty()) continue
                     if (s.size == 1) {
+                        val r = if (variable) pressureWidth(width, pressures[si][0]) / 2 else width / 2
                         p.style = Paint.Style.FILL
-                        c.drawCircle(s[0].x, s[0].y, width / 2, p)
+                        c.drawCircle(s[0].x, s[0].y, r, p)
                         p.style = Paint.Style.STROKE
+                        continue
+                    }
+                    if (variable) {
+                        // each piece of the line gets the width of the pressure at that point
+                        val pr = pressures[si]
+                        val seg = Shared.path
+                        for (i in 1 until s.size) {
+                            val sx = if (i == 1) s[0].x else (s[i - 1].x + s[i].x) / 2
+                            val sy = if (i == 1) s[0].y else (s[i - 1].y + s[i].y) / 2
+                            val ex = if (i == s.size - 1) s[i].x else (s[i].x + s[i + 1].x) / 2
+                            val ey = if (i == s.size - 1) s[i].y else (s[i].y + s[i + 1].y) / 2
+                            seg.reset()
+                            seg.moveTo(sx, sy)
+                            seg.quadTo(s[i].x, s[i].y, ex, ey)
+                            p.strokeWidth = pressureWidth(width, (pr[i - 1] + pr[i]) / 2)
+                            c.drawPath(seg, p)
+                        }
                         continue
                     }
                     val path = Shared.path
@@ -514,6 +567,7 @@ class Annot(var page: Int, val kind: Kind) {
             a.borderColor = o.optInt("borderColor", Color.BLACK)
             val img = o.optString("img", "")
             if (img.isNotEmpty()) a.image = Base64.decode(img, Base64.NO_WRAP)
+            a.pressureFromJson(o.optJSONArray("pr"))
             val ss = o.getJSONArray("strokes")
             for (i in 0 until ss.length()) {
                 val s = ss.getJSONArray(i)
@@ -555,6 +609,7 @@ class Annot(var page: Int, val kind: Kind) {
             ss.put(l)
         }
         o.put("strokes", ss)
+        if (hasPressure) o.put("pr", pressureToJson())
         val rs = JSONArray()
         for (r in rects) {
             rs.put(JSONArray().put(r.left.toDouble()).put(r.top.toDouble()).put(r.right.toDouble()).put(r.bottom.toDouble()))

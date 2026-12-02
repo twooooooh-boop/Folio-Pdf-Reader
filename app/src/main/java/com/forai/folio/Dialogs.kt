@@ -98,6 +98,7 @@ fun settingsDialog(ctx: Context, ui: Ui, version: String, onChanged: () -> Unit)
     col.addView(toggleRow(ctx, ui, "Remember where I stopped", "Reopen documents on the last page", Prefs.rememberPage) { Prefs.rememberPage = it })
 
     section("Pen and screen")
+    col.addView(toggleRow(ctx, ui, "Pen: pressure sensitive", "Stylus strokes get thicker the harder you press", Prefs.pressure) { Prefs.pressure = it })
     col.addView(toggleRow(ctx, ui, "Pen: ignore fingers", "Once a stylus is used, fingers scroll and zoom instead of drawing", Prefs.palmRejection) { Prefs.palmRejection = it })
     col.addView(toggleRow(ctx, ui, "Larger buttons", "Bigger toolbar buttons, from the next time Folio opens", Prefs.bigTargets) { Prefs.bigTargets = it })
 

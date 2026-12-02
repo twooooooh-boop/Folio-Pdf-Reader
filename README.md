@@ -11,7 +11,7 @@ Android Studio: open this folder and run. GitHub Actions: push to `main`; `.gith
 - Two reading modes: scroll (continuous) and book view (one page at a time, swipe sideways). Toggle with the book icon left of the page slider. On a screen wider than tall, book view can show two pages side by side (menu or Settings; the cover sits alone, like a printed book). Auto-scroll (menu) reads hands-free in scroll view; tap the page to stop.
 - Page slider above the tools: pinch or double-tap to zoom it for long documents (page numbers appear as you zoom; two fingers pan it); drag to travel; coloured dots mark pages that hold drawings, markup, text, notes, pictures or shapes. Tap a dot for a preview panel of what is on that page, with Locate (jump to it) and Close.
 - Smooth continuous reading: tiled rendering, pinch / double-tap zoom, fling, fast scroller, night mode, remembers your page.
-- Text selection (long-press, drag), copy, search with highlighted results (matches Indic vowel-sign spellings, joiners, Arabic diacritics and presentation forms), contents (outline), tappable links.
+- Text selection (long-press, drag), copy, search with highlighted results (matches Indic vowel-sign spellings, joiners, Arabic diacritics and presentation forms; Bengali and Hindi words extracted in drawing order are put back in writing order), contents (outline), tappable links.
 - Marks: pen, highlighter, highlight (4 colours) / underline / strike-through of selected text, rectangle, oval, line, arrow, text box, sticky note, pictures, signature, eraser.
 - Stamps for forms and reviews: check marks, crosses, dots, rings, rubber stamps (Approved, Draft, Confidential and more), today's date, your own initials and custom text stamps. Pick one, then tap the page as often as you like.
 - Scan to PDF: photograph pages or pick photos; Folio finds the page edges, straightens and cleans each page (original, auto, grey, black and white), then saves a new PDF or adds the pages to the open document.
@@ -24,6 +24,8 @@ Android Studio: open this folder and run. GitHub Actions: push to `main`; `.gith
 - Form filling (text, checkbox, radio, dropdown / list).
 - Pages: thumbnails, rotate, delete, reorder, insert blank, add pages from another PDF, extract pages to a new file.
 - Save (floppy icon with an unsaved-changes dot), save as new (switches to the new file), save a copy, flatten, password-protect (AES-256), share, print.
+- Pen: with a stylus, strokes follow the pressure (thicker the harder you press); the widths are saved in the PDF and stay editable. Settings can turn this off.
+- Large files: a warning with what to expect when a file has over 500 pages or 40 MB, progress boxes for slow page changes, and one-pass page lookups so thousands of pages open and search without stalling.
 - Accessibility: every icon has a spoken label, TalkBack can step pages with scroll gestures, optional larger buttons. Pen: once a stylus is used, fingers scroll and zoom instead of drawing. A short tour runs on first launch (menu: Quick tour).
 - Password-protected PDFs open with a password prompt; PDFs whose permissions forbid editing are read-only.
 

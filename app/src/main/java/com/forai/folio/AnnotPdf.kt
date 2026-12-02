@@ -115,10 +115,11 @@ object AnnotPdf {
 
     fun write(pdd: PDDocument, annots: List<Annot>): List<Added> {
         val added = ArrayList<Added>()
-        val n = pdd.numberOfPages
+        val all = pdd.pages.toList()
+        val n = all.size
         for (a in annots) {
             if (a.page < 0 || a.page >= n) continue
-            val page = pdd.getPage(a.page)
+            val page = all[a.page]
             val geom = PageGeom.of(page)
             val d = try {
                 build(pdd, geom, a)
@@ -231,6 +232,7 @@ object AnnotPdf {
         d.setFloat("FolioW", a.width)
         d.setFloat("FolioFont", a.fontSize)
         if (a.marker) d.setBoolean("FolioMarker", true)
+        if (a.hasPressure) d.setString("FolioPressure", a.pressureToJson().toString())
         d.setInt("FolioFill", a.fill)
         d.setFloat("FolioFillA", a.fillAlpha)
         d.setInt("FolioDash", a.dash)
@@ -279,8 +281,22 @@ object AnnotPdf {
                     cs.setLineWidth(a.width)
                     cs.setLineCapStyle(if (a.marker) 2 else 1)
                     cs.setLineJoinStyle(1)
-                    for (s in a.strokes) {
+                    val variable = a.hasPressure && !a.marker && a.alpha >= 0.99f
+                    for ((si, s) in a.strokes.withIndex()) {
                         if (s.isEmpty()) continue
+                        if (variable && s.size > 1) {
+                            // one short line per piece, each with the width of the pen pressure there
+                            val pr = a.pressures[si]
+                            for (i in 1 until s.size) {
+                                val u0 = g.toUser(s[i - 1].x, s[i - 1].y)
+                                val u1 = g.toUser(s[i].x, s[i].y)
+                                cs.setLineWidth(pressureWidth(a.width, (pr[i - 1] + pr[i]) / 2))
+                                cs.moveTo(u0.x, u0.y)
+                                cs.lineTo(u1.x, u1.y)
+                                cs.stroke()
+                            }
+                            continue
+                        }
                         val f = g.toUser(s[0].x, s[0].y)
                         cs.moveTo(f.x, f.y)
                         if (s.size == 1) cs.lineTo(f.x + 0.01f, f.y)
@@ -580,8 +596,9 @@ object AnnotPdf {
     /** Pulls our own annotations out of the document so they can be edited again, and removes them from the pages. */
     fun importAll(pdd: PDDocument): ArrayList<Annot> {
         val out = ArrayList<Annot>()
-        for (pi in 0 until pdd.numberOfPages) {
-            val page = pdd.getPage(pi)
+        val all = pdd.pages.toList()
+        for (pi in all.indices) {
+            val page = all[pi]
             val g = PageGeom.of(page)
             val arr = annotsArray(page, false) ?: continue
             val found = ArrayList<Annot>()
@@ -655,6 +672,13 @@ object AnnotPdf {
                     }
                     a.strokes.add(s)
                 }
+                d.getString("FolioPressure")?.let {
+                    try {
+                        a.pressureFromJson(org.json.JSONArray(it))
+                    } catch (_: Exception) {
+                        a.pressures = ArrayList()
+                    }
+                }
             }
             Kind.HIGHLIGHT, Kind.UNDERLINE, Kind.STRIKE, Kind.REDACT -> {
                 val q = nums(d.getDictionaryObject("QuadPoints"))
@@ -692,8 +716,7 @@ object AnnotPdf {
 
     /** Burns every Folio annotation into the page content and removes the annotation objects. */
     fun flatten(pdd: PDDocument) {
-        for (pi in 0 until pdd.numberOfPages) {
-            val page = pdd.getPage(pi)
+        for (page in pdd.pages.toList()) {
             val arr = annotsArray(page, false) ?: continue
             val burn = ArrayList<PDAppearanceStream>()
             val remove = ArrayList<Int>()

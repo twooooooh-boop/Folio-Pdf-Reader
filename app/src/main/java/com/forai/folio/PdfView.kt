@@ -73,6 +73,9 @@ class PdfView(ctx: Context) : View(ctx) {
         fun onLink(l: LinkItem)
         fun onPlace(tool: Tool, page: Int, x: Float, y: Float)
         fun onMessage(m: String)
+
+        /** How many marks are selected together (0 when the group was cleared). */
+        fun onGroupChanged(count: Int) {}
     }
 
     var host: Host? = null
@@ -101,6 +104,12 @@ class PdfView(ctx: Context) : View(ctx) {
     var hitIndex = -1
     var selected: Annot? = null
         private set
+
+    /** While true, tapping marks adds or removes them from [group] instead of replacing the selection. */
+    var multiMode = false
+        private set
+    private val group = LinkedHashSet<Annot>()
+    private var groupBefore: List<Pair<Annot, Annot>>? = null
     var textSel: TextSel? = null
         private set
     var zoom = 1f
@@ -391,9 +400,61 @@ class PdfView(ctx: Context) : View(ctx) {
     }
 
     fun select(a: Annot?) {
-        if (selected === a) return
+        if (selected === a && group.isEmpty()) return
+        group.clear()
+        if (a == null) multiMode = false else if (multiMode) group.add(a)
         selected = a
         host?.onAnnotSelected(a)
+        host?.onGroupChanged(0)
+        invalidate()
+    }
+
+    /** Everything that is selected: the whole group in multi mode, otherwise the single mark. */
+    fun selection(): List<Annot> = if (multiMode && group.isNotEmpty()) group.toList() else listOfNotNull(selected)
+
+    fun startMulti() {
+        val s = selected ?: return
+        multiMode = true
+        group.clear()
+        group.add(s)
+        host?.onGroupChanged(1)
+        invalidate()
+    }
+
+    fun stopMulti() {
+        multiMode = false
+        group.clear()
+        host?.onGroupChanged(0)
+        invalidate()
+    }
+
+    fun selectGroup(items: List<Annot>) {
+        if (items.isEmpty()) {
+            select(null)
+            return
+        }
+        multiMode = items.size > 1
+        group.clear()
+        if (multiMode) group.addAll(items)
+        selected = items.last()
+        host?.onAnnotSelected(selected)
+        host?.onGroupChanged(group.size)
+        invalidate()
+    }
+
+    fun selectAllOnPage(pg: Int) {
+        val items = store?.forPage(pg) ?: return
+        if (items.isEmpty()) return
+        selectGroup(items)
+    }
+
+    private fun toggleGroup(a: Annot?) {
+        if (a == null) return
+        if (!group.remove(a)) group.add(a)
+        selected = group.lastOrNull()
+        if (group.isEmpty()) multiMode = false
+        host?.onAnnotSelected(selected)
+        host?.onGroupChanged(group.size)
         invalidate()
     }
 
@@ -660,8 +721,12 @@ class PdfView(ctx: Context) : View(ctx) {
         drawOverlay(c, d, i)
         c.restore()
 
-        val s = selected
-        if (s != null && s.page == i) drawSelectionBox(c, i, s)
+        if (multiMode && group.size > 1) {
+            for (m in group) if (m.page == i) drawSelectionBox(c, i, m, false)
+        } else {
+            val s = selected
+            if (s != null && s.page == i) drawSelectionBox(c, i, s)
+        }
         val fa = flashAnnot
         if (fa != null && fa.page == i) drawFlash(c, i, fa)
     }
@@ -747,7 +812,7 @@ class PdfView(ctx: Context) : View(ctx) {
         return out
     }
 
-    private fun drawSelectionBox(c: Canvas, i: Int, a: Annot) {
+    private fun drawSelectionBox(c: Canvas, i: Int, a: Annot, handles: Boolean = true) {
         val r = screenRect(i, a.bounds())
         r.inset(-dp(3f), -dp(3f))
         stroke.color = 0xFF3D7BFF.toInt()
@@ -755,7 +820,7 @@ class PdfView(ctx: Context) : View(ctx) {
         stroke.pathEffect = DashPathEffect(floatArrayOf(dp(6f), dp(4f)), 0f)
         if (a.kind != Kind.LINE && a.kind != Kind.ARROW) c.drawRect(r, stroke)
         stroke.pathEffect = null
-        for ((id, pt) in handlesFor(a, r)) {
+        if (handles) for ((id, pt) in handlesFor(a, r)) {
             val rad = if (id in 4..7) dp(5f) else dp(7f)
             fill.color = Color.WHITE
             c.drawCircle(pt.x, pt.y, rad, fill)
@@ -1033,7 +1098,10 @@ class PdfView(ctx: Context) : View(ctx) {
                 }
                 host?.onTapEmpty()
             }
-            Tool.SELECT -> select(if (pg >= 0 && p != null) store?.topAt(pg, p.x, p.y, tol) else null)
+            Tool.SELECT -> {
+                val hit = if (pg >= 0 && p != null) store?.topAt(pg, p.x, p.y, tol) else null
+                if (multiMode) toggleGroup(hit) else select(hit)
+            }
             Tool.TEXT, Tool.NOTE, Tool.SIGN, Tool.STAMP -> if (pg >= 0 && p != null) host?.onPlace(tool, pg, p.x, p.y)
             else -> {}
         }
@@ -1103,7 +1171,22 @@ class PdfView(ctx: Context) : View(ctx) {
     private fun startDragIfAny(e: MotionEvent) {
         drag = Drag.NONE
         dragged = false
+        groupBefore = null
         if (tool != Tool.SELECT) return
+        if (multiMode && group.size > 1) {
+            // several marks selected: touching any of them drags them all together
+            for (m in group) {
+                val gp = toPage(m.page, e.x, e.y)
+                if (m.hit(gp.x, gp.y, dp(12f) / ppp) || m.bounds().contains(gp.x, gp.y)) {
+                    drag = Drag.MOVE
+                    groupBefore = group.map { Pair(it, it.copy()) }
+                    lastX = e.x
+                    lastY = e.y
+                    return
+                }
+            }
+            return
+        }
         val a = selected ?: return
         val pg = a.page
         val r = screenRect(pg, a.bounds())
@@ -1134,6 +1217,16 @@ class PdfView(ctx: Context) : View(ctx) {
     }
 
     private fun dragAnnot(e: MotionEvent) {
+        if (groupBefore != null) {
+            dragged = true
+            val gx = (e.x - lastX) / ppp
+            val gy = (e.y - lastY) / ppp
+            for (m in group) m.move(gx, gy)
+            lastX = e.x
+            lastY = e.y
+            invalidate()
+            return
+        }
         val a = selected ?: return
         dragged = true
         if (drag == Drag.MOVE) {
@@ -1193,6 +1286,15 @@ class PdfView(ctx: Context) : View(ctx) {
     }
 
     private fun endDrag() {
+        val gb = groupBefore
+        if (gb != null) {
+            if (drag != Drag.NONE && dragged) store?.modifiedAll(gb)
+            groupBefore = null
+            drag = Drag.NONE
+            dragBefore = null
+            dragged = false
+            return
+        }
         val a = selected
         val before = dragBefore
         if (drag != Drag.NONE && dragged && a != null && before != null) store?.modified(a, before)
@@ -1209,6 +1311,11 @@ class PdfView(ctx: Context) : View(ctx) {
     fun clearCaches() {
         cache.evictAll()
         pending.clear()
+    }
+
+    /** Frees page bitmaps when the phone is short on memory; they are drawn again when needed. */
+    fun trimMemory(all: Boolean) {
+        if (all) cache.evictAll() else cache.trimToSize(cache.size() / 2)
     }
 
 }

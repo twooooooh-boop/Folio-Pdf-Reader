@@ -223,8 +223,10 @@ object AnnotPdf {
         d.setInt("F", 4)
         d.setString("NM", NM + a.id)
         d.setString("M", pdfDate())
-        val author = Prefs.author
+        val author = if (a.author.isNotBlank()) a.author else Prefs.author
         if (author.isNotBlank()) d.setString("T", author)
+        if (a.date > 0L) d.setLong("FolioDate", a.date)
+        if (a.replies.isNotEmpty()) d.setString("FolioReplies", repliesToJson(a.replies).toString())
         d.setName("FolioKind", a.kind.name)
         d.setFloat("FolioW", a.width)
         d.setFloat("FolioFont", a.fontSize)
@@ -630,6 +632,15 @@ object AnnotPdf {
         a.symbol = d.getInt("FolioSymbol", 0)
         a.borderColor = d.getInt("FolioBorderColor", Color.BLACK)
         a.text = d.getString("Contents") ?: ""
+        a.author = d.getString("T") ?: ""
+        a.date = d.getLong("FolioDate", 0L)
+        a.replies = repliesFromJson(d.getString("FolioReplies")?.let {
+            try {
+                org.json.JSONArray(it)
+            } catch (_: Exception) {
+                null
+            }
+        })
         val rect = nums(d.getDictionaryObject("Rect"))
         when (kind) {
             Kind.INK -> {

@@ -144,6 +144,7 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
         val rc = renderer?.pageCount ?: 0
         if (rc != list.size) throw IOException("Page count mismatch ($rc vs ${list.size})")
         gen++
+        formMapCache = null
         textCache.evictAll()
         synchronized(extraCache) { extraCache.clear() }
     }
@@ -238,11 +239,12 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
         return t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt()
     }
 
-    fun search(q: String, matchCase: Boolean = false, wholeWord: Boolean = false, cancelled: () -> Boolean): List<SearchHit> {
+    fun search(q: String, matchCase: Boolean = false, wholeWord: Boolean = false, onProgress: ((Int, Int) -> Unit)? = null, cancelled: () -> Boolean): List<SearchHit> {
         val out = ArrayList<SearchHit>()
         if (q.isBlank()) return out
         for (i in 0 until pageCount) {
             if (cancelled()) break
+            if (i % 20 == 0) onProgress?.invoke(i, pageCount)
             val words = pageText(i).words
             if (words.isEmpty()) continue
             val sb = StringBuilder()
@@ -324,6 +326,20 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
         return null
     }
 
+    private var formMapCache: HashMap<Any, PDField>? = null
+
+    /** Which form field each widget belongs to, built once per document state so big forms stay fast. */
+    private fun formMap(): HashMap<Any, PDField> {
+        formMapCache?.let { return it }
+        val map = HashMap<Any, PDField>()
+        val form = pdd.documentCatalog.acroForm
+        if (form != null) {
+            for (f in form.fieldTree) for (w in f.widgets) map[w.cosObject] = f
+        }
+        formMapCache = map
+        return map
+    }
+
     fun cachedExtras(i: Int): PageExtras? = synchronized(extraCache) { extraCache[i] }
 
     private val extrasLoading = HashSet<Int>()
@@ -350,11 +366,7 @@ class PdfDoc private constructor(private val ctx: Context, private val dir: File
                 try {
                     val page = pdd.getPage(i)
                     val g = geoms[i]
-                    val map = HashMap<Any, PDField>()
-                    val form = pdd.documentCatalog.acroForm
-                    if (form != null) {
-                        for (f in form.fieldTree) for (w in f.widgets) map[w.cosObject] = f
-                    }
+                    val map = formMap()
                     for (a in page.annotations) {
                         val rc = a.rectangle ?: continue
                         val r = g.dispRect(rc.lowerLeftX, rc.lowerLeftY, rc.upperRightX, rc.upperRightY)

@@ -112,6 +112,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private val draftRunnable = Runnable { writeDraft() }
     private var recoveryStale = false
     private var recoverFlag = false
+    private var markClip: List<Annot> = emptyList()
     private var searchCase = false
     private var searchWord = false
     private lateinit var searchOpts: LinearLayout
@@ -173,6 +174,16 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         buildUi()
         setContentView(root)
         if (d != null) showDoc(d, page) else showHome()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!::pdf.isInitialized) return
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> pdf.trimMemory(true)
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> pdf.trimMemory(false)
+        }
     }
 
     override fun onPause() {
@@ -430,6 +441,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         annotBar.addView(barBtn(Ic.TRASH) { deleteSelected() })
         annotBar.addView(barBtn(Ic.EDIT) { pdf.selected?.let { onEditText(it) } })
         annotBar.addView(barBtn(Ic.COPY) { duplicateSelected() })
+        annotBar.addView(barBtn(Ic.MORE) { showMarkMenu() })
         annotBar.addView(barBtn(Ic.CHECK) { pdf.select(null) })
         floatRow.addView(annotBar, floatingParams())
         root.addView(area, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -703,6 +715,16 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         return uri.lastPathSegment?.substringAfterLast('/')
     }
 
+    private fun querySize(uri: Uri): Long {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) return c.getLong(0)
+            }
+        } catch (_: Exception) {
+        }
+        return 0L
+    }
+
     fun open(uri: Uri, password: String? = null) {
         if (doc != null && password == null) confirmLeave { doOpen(uri, null) } else doOpen(uri, password)
     }
@@ -721,7 +743,8 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             return
         }
         recoverFlag = recover
-        val busy = busyDialog(this, ui, "Opening…")
+        val big = querySize(uri) > 80L * 1024 * 1024
+        val busy = busyDialog(this, ui, if (big) "Opening a large file…" else "Opening…")
         Bg.io.execute {
             var d: PdfDoc? = null
             var err: Throwable? = null
@@ -789,6 +812,11 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             }
         }
         store.dirty = df.exists()
+        if (d.sourceSize > 100L * 1024 * 1024 || d.pageCount > 1500) {
+            val mb = d.sourceSize / (1024 * 1024)
+            val undoNote = if (d.sourceSize > UNDO_MAX) " Page changes can't be undone in a file this big." else ""
+            toast("Large file: ${d.pageCount} pages, $mb MB. Searching and page changes can take a while.$undoNote")
+        }
         closeSearch()
         Prefs.addRecent(uri.toString(), docName)
         if (Prefs.keepAwake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1160,6 +1188,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             m.menu.add(0, 2, 0, "Contents")
             m.menu.add(0, 3, 0, "Go to page…")
             m.menu.add(0, 11, 0, "Marks list…")
+            m.menu.add(0, 19, 0, "Comments list…")
             m.menu.add(0, 12, 0, if (pdf.mode == ViewMode.BOOK) "Switch to scroll view" else "Switch to book view")
             m.menu.add(0, 4, 0, if (Prefs.night) "Night mode: on" else "Night mode: off")
             m.menu.add(0, 5, 0, "Save a copy…")
@@ -1199,6 +1228,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                     if (pgs.isEmpty()) toast("No marks yet") else openMarks(pgs)
                 }
                 12 -> toggleMode()
+                19 -> openComments()
                 10 -> {
                     Prefs.setSignature(null)
                     toast("Signature cleared")
@@ -1277,7 +1307,9 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         searchCount.text = "Searching…"
         val startPage = pdf.currentPage
         Bg.io.execute {
-            val hits = d.search(q, searchCase, searchWord) { token != searchToken }
+            val hits = d.search(q, searchCase, searchWord, { p, n ->
+                Bg.ui.post { if (token == searchToken) searchCount.text = "Searching… $p/$n" }
+            }) { token != searchToken }
             Bg.ui.post {
                 if (token != searchToken) return@post
                 pdf.hits = hits
@@ -1446,11 +1478,11 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun fmt(v: Float) = if (v >= 10) v.toInt().toString() else String.format("%.1f", v)
 
     private fun applyColor(c: Int) {
-        val a = pdf.selected
-        if (a != null) {
-            val before = a.copy()
-            a.color = c
-            store.modified(a, before)
+        val sel = pdf.selection()
+        if (sel.isNotEmpty()) {
+            val before = sel.map { Pair(it, it.copy()) }
+            for (a in sel) a.color = c
+            store.modifiedAll(before)
         } else {
             pdf.curColor = c
             Prefs.setColor(styleKey(pdf.tool), c)
@@ -1460,12 +1492,14 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun applyWidth(p: Int) {
         val w = propsRange.first + (propsRange.second - propsRange.first) * p / 100f
         widthLabel.text = fmt(w)
-        val a = pdf.selected
-        if (a != null) {
-            if (a.kind == Kind.TEXT) {
-                a.fontSize = w
-                a.fit()
-            } else a.width = w
+        val sel = pdf.selection()
+        if (sel.isNotEmpty()) {
+            for (a in sel) {
+                if (a.kind == Kind.TEXT) {
+                    a.fontSize = w
+                    a.fit()
+                } else a.width = w
+            }
             pdf.refresh()
         } else pdf.curWidth = w
     }
@@ -1547,6 +1581,10 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     }
 
     override fun onMessage(m: String) = toast(m)
+
+    override fun onGroupChanged(count: Int) {
+        if (count > 1) toast("$count marks selected")
+    }
 
     override fun onLink(l: LinkItem) {
         if (l.page != null) {
@@ -1637,6 +1675,11 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             }
             return
         }
+        openThread(a)
+    }
+
+    private fun editNote(a: Annot) {
+        if (!canEdit()) return
         textInputDialog(this, ui, "Note", a.text, true) { s ->
             val before = a.copy()
             a.text = s
@@ -1851,18 +1894,113 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     }
 
     private fun deleteSelected() {
-        val a = pdf.selected ?: return
+        val sel = pdf.selection()
+        if (sel.isEmpty()) return
         pdf.select(null)
-        store.remove(a)
+        if (sel.size == 1) store.remove(sel[0]) else store.removeAll(sel)
     }
 
     private fun duplicateSelected() {
-        val a = pdf.selected ?: return
-        val c = a.copy()
-        c.id = java.util.UUID.randomUUID().toString()
-        c.move(14f, 14f)
-        store.add(c)
-        pdf.select(c)
+        val sel = pdf.selection()
+        if (sel.isEmpty()) return
+        val out = sel.map { a ->
+            val c = a.copy()
+            c.id = java.util.UUID.randomUUID().toString()
+            c.move(14f, 14f)
+            c.date = System.currentTimeMillis()
+            c.replies = ArrayList()
+            c
+        }
+        store.addAll(out)
+        pdf.selectGroup(out)
+    }
+
+    private fun showMarkMenu() {
+        val sel = pdf.selection()
+        if (sel.isEmpty()) return
+        val names = ArrayList<String>()
+        val acts = ArrayList<() -> Unit>()
+        if (sel.size == 1) {
+            names.add("Comment or reply…")
+            acts.add { openThread(sel[0]) }
+        }
+        names.add(if (pdf.multiMode) "Stop selecting several" else "Select several marks")
+        acts.add { if (pdf.multiMode) pdf.stopMulti() else pdf.startMulti() }
+        names.add("Select all marks on this page")
+        acts.add { pdf.selectAllOnPage(pdf.currentPage) }
+        names.add("Copy")
+        acts.add { copyMarks() }
+        if (markClip.isNotEmpty()) {
+            names.add("Paste on this page")
+            acts.add { pasteMarks() }
+        }
+        AlertDialog.Builder(this).setTitle(if (sel.size > 1) "${sel.size} marks" else "Mark")
+            .setItems(names.toTypedArray()) { _, i -> acts[i]() }.show()
+    }
+
+    private fun copyMarks() {
+        val sel = pdf.selection()
+        if (sel.isEmpty()) return
+        markClip = sel.map { it.copy() }
+        toast(if (sel.size == 1) "Mark copied" else "${sel.size} marks copied")
+    }
+
+    /** Pastes the copied marks into the middle of the page being viewed, as one undo step. */
+    private fun pasteMarks() {
+        if (!canEdit()) return
+        val d = doc ?: return
+        if (markClip.isEmpty()) return
+        val pg = pdf.currentPage
+        if (d.geoms.getOrNull(pg) == null) return
+        val box = RectF(markClip[0].bounds())
+        for (k in 1 until markClip.size) box.union(markClip[k].bounds())
+        val c = pdf.viewCenterOnPage(pg)
+        val dx = c.x - box.centerX()
+        val dy = c.y - box.centerY()
+        val out = markClip.map { o ->
+            val n = o.copy()
+            n.id = java.util.UUID.randomUUID().toString()
+            n.page = pg
+            n.move(dx, dy)
+            n.date = System.currentTimeMillis()
+            n.replies = ArrayList()
+            n
+        }
+        store.addAll(out)
+        pdf.selectGroup(out)
+    }
+
+    /** The comment thread under one mark: the note itself, then the replies with author and date. */
+    private fun openThread(a: Annot) {
+        showThreadDialog(this, ui, a, if (a.kind == Kind.NOTE) ({ editNote(a) }) else null,
+            { s ->
+                if (canEdit()) {
+                    val before = a.copy()
+                    a.replies.add(Reply(Prefs.author.ifBlank { "Me" }, System.currentTimeMillis(), s))
+                    store.modified(a, before)
+                    openThread(a)
+                }
+            },
+            { idx ->
+                if (canEdit() && idx in a.replies.indices) {
+                    val before = a.copy()
+                    a.replies.removeAt(idx)
+                    store.modified(a, before)
+                    openThread(a)
+                }
+            })
+    }
+
+    private fun openComments() {
+        val list = store.list.filter { it.kind == Kind.NOTE || it.replies.isNotEmpty() }
+        if (list.isEmpty()) {
+            toast("No comments yet")
+            return
+        }
+        showCommentsList(this, ui, list) { a ->
+            locate(a)
+            openThread(a)
+        }
     }
 
     // ------------------------------------------------------------------ crash reports and settings

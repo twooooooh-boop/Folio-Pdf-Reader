@@ -55,6 +55,11 @@ class Annot(var page: Int, val kind: Kind) {
     var text = ""
     var fontSize = 14f
 
+    // who made the mark, when, and the replies written under it
+    var author: String = Prefs.author
+    var date: Long = System.currentTimeMillis()
+    var replies = ArrayList<Reply>()
+
     // styling that stays editable after the mark was created
     var fill = 0              // 0 = no fill, otherwise a colour (alpha comes from fillAlpha)
     var fillAlpha = 1f
@@ -85,6 +90,9 @@ class Annot(var page: Int, val kind: Kind) {
         alpha = o.alpha
         marker = o.marker
         text = o.text
+        author = o.author
+        date = o.date
+        replies = ArrayList(o.replies)
         fontSize = o.fontSize
         fill = o.fill
         fillAlpha = o.fillAlpha
@@ -488,6 +496,9 @@ class Annot(var page: Int, val kind: Kind) {
             a.alpha = o.getDouble("alpha").toFloat()
             a.marker = o.optBoolean("marker")
             a.text = o.optString("text")
+            a.author = o.optString("author", "")
+            a.date = o.optLong("date", 0L)
+            a.replies = repliesFromJson(o.optJSONArray("replies"))
             a.fontSize = o.optDouble("font", 14.0).toFloat()
             a.fill = o.optInt("fill", 0)
             a.fillAlpha = o.optDouble("fillA", 1.0).toFloat()
@@ -528,6 +539,8 @@ class Annot(var page: Int, val kind: Kind) {
         o.put("page", page).put("kind", kind.name).put("id", id).put("color", color)
         o.put("width", width.toDouble()).put("alpha", alpha.toDouble()).put("marker", marker)
         o.put("text", text).put("font", fontSize.toDouble())
+        o.put("author", author).put("date", date)
+        if (replies.isNotEmpty()) o.put("replies", repliesToJson(replies))
         o.put("fill", fill).put("fillA", fillAlpha.toDouble()).put("dash", dash).put("radius", radius.toDouble())
         o.put("ends", ends).put("family", family).put("bold", bold).put("italic", italic).put("align", align)
         o.put("border", border.toDouble()).put("borderColor", borderColor).put("symbol", symbol)
@@ -687,6 +700,23 @@ class AnnotStore {
         }
         dirty = true
         onChange?.invoke()
+    }
+
+    /** Removes several marks as one undo step. */
+    fun removeAll(items: List<Annot>) {
+        if (items.isEmpty()) return
+        val at = items.map { Pair(list.indexOf(it), it) }.filter { it.first >= 0 }.sortedBy { it.first }
+        if (at.isEmpty()) return
+        val gone = at.map { it.second }.toSet()
+        list.removeAll(gone)
+        push(Cmd({ for ((i, a) in at) list.add(min(i, list.size), a) }, { list.removeAll(gone) }))
+    }
+
+    /** Call after changing several marks at once; each pair is a mark and a copy taken before the change. */
+    fun modifiedAll(items: List<Pair<Annot, Annot>>) {
+        if (items.isEmpty()) return
+        val after = items.map { it.first.copy() }
+        push(Cmd({ for ((a, b) in items) a.assign(b) }, { for (i in items.indices) items[i].first.assign(after[i]) }))
     }
 
     fun forPage(p: Int) = list.filter { it.page == p }

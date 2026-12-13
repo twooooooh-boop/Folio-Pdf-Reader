@@ -6,4 +6,7 @@
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
+    <!-- Picked in code to match the chosen app theme, so dialogs and menus follow it. -->
+    <style name="Theme.Folio.Light" parent="android:Theme.DeviceDefault.Light.NoActionBar" />
+    <style name="Theme.Folio.Dark" parent="android:Theme.DeviceDefault.NoActionBar" />
 </resources>

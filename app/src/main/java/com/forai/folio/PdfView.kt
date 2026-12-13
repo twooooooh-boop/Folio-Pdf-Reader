@@ -101,6 +101,8 @@ class PdfView(ctx: Context) : View(ctx) {
         }
     var curColor = Color.RED
     var curWidth = 2f
+    var canvasColor = 0xFFDDE1E8.toInt()
+
     var night = false
         set(v) {
             field = v
@@ -673,7 +675,7 @@ class PdfView(ctx: Context) : View(ctx) {
     // ------------------------------------------------------------------ drawing
 
     override fun onDraw(c: Canvas) {
-        c.drawColor(if (night) 0xFF0C0D10.toInt() else 0xFFDDE1E8.toInt())
+        c.drawColor(if (night) 0xFF0C0D10.toInt() else canvasColor)
         val d = doc ?: return
         val p = ppp
         val wantedNow = HashSet<String>()

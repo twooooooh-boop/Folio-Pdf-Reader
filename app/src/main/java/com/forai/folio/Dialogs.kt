@@ -68,7 +68,7 @@ fun toggleRow(ctx: Context, ui: Ui, label: String, sub: String?, on: Boolean, on
 
 // ------------------------------------------------------------------ settings
 
-fun settingsDialog(ctx: Context, ui: Ui, version: String, onChanged: () -> Unit) {
+fun settingsDialog(ctx: Context, ui: Ui, version: String, onTheme: () -> Unit, onChanged: () -> Unit) {
     val root = LinearLayout(ctx)
     root.orientation = LinearLayout.VERTICAL
     root.setBackgroundColor(ui.bg)
@@ -86,6 +86,12 @@ fun settingsDialog(ctx: Context, ui: Ui, version: String, onChanged: () -> Unit)
     col.orientation = LinearLayout.VERTICAL
     col.setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(24))
     fun section(s: String) = col.addView(sectionLabel(ctx, ui, s.uppercase()))
+
+    section("Look")
+    col.addView(ui.button("Theme: " + Themes.name(Prefs.theme)) {
+        dialog?.dismiss()
+        onTheme()
+    }, fill(ctx).also { it.setMargins(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4)) })
 
     section("Reading")
     col.addView(chipRow(ctx, ui, listOf("Scroll view", "Book view"), if (Prefs.viewMode == "BOOK") 1 else 0) {
@@ -117,22 +123,25 @@ fun settingsDialog(ctx: Context, ui: Ui, version: String, onChanged: () -> Unit)
     col.addView(colorRow(ctx, ui, Prefs.color("hl", 0xFFFFD600.toInt())) { Prefs.setColor("hl", it) })
 
     section("Data on this device")
-    fun action(label: String, run: () -> Unit) {
+    fun action(label: String, message: String, done: String, run: () -> Unit) {
         col.addView(ui.button(label) {
-            run()
-            android.widget.Toast.makeText(ctx, "Done", android.widget.Toast.LENGTH_SHORT).show()
-            onChanged()
+            confirmClear(ctx, "$label?", message, done) {
+                run()
+                onChanged()
+            }
         }, fill(ctx).also { it.setMargins(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4)) })
     }
-    action("Clear recent files") {
+    action("Clear recent files", "The list and pins are removed. Your PDF files are not deleted.", "Recent files cleared") {
         Prefs.clearRecents()
         File(ctx.filesDir, "thumbs").deleteRecursively()
     }
-    action("Clear saved signature and initials") {
+    action("Clear saved signature and initials", "You will need to draw them again.", "Signature and initials cleared") {
         Prefs.setSignature(null)
         Prefs.setSignature(null, "initials")
     }
-    action("Delete unsaved-edit drafts") { File(ctx.filesDir, "drafts").deleteRecursively() }
+    action("Delete unsaved-edit drafts", "Edits you have not saved will be lost for good.", "Drafts deleted") {
+        File(ctx.filesDir, "drafts").deleteRecursively()
+    }
 
     section("About")
     col.addView(ui.label("Folio $version", 15f, ui.text, true).also { it.setPadding(ui.dp(12), ui.dp(4), 0, 0) })
@@ -187,8 +196,9 @@ fun bookmarksDialog(ctx: Context, ui: Ui, items: MutableList<Bookmark>, current:
             val more = ui.icon(Ic.MORE, ui.sub, 40)
             more.setOnClickListener { v ->
                 val m = PopupMenu(ctx, v)
-                m.menu.add(0, 1, 0, "Rename")
-                m.menu.add(0, 2, 0, "Delete")
+                m.menu.setGroupDividerEnabled(true)
+                m.menu.add(1, 1, 0, "Rename")
+                m.menu.add(2, 2, 0, "Delete")
                 m.setOnMenuItemClickListener {
                     if (it.itemId == 1) textInputDialog(ctx, ui, "Rename bookmark", b.name, false) { s ->
                         if (s.isNotBlank()) {
@@ -392,4 +402,14 @@ fun showTour(ctx: Context, step: Int = 0) {
         .setPositiveButton(if (last) "Done" else "Next") { _, _ -> if (!last) showTour(ctx, step + 1) }
     if (!last) b.setNegativeButton("Skip", null)
     b.show()
+}
+
+/** Asks before removing something, then says what was done. */
+fun confirmClear(ctx: Context, title: String, message: String, done: String, run: () -> Unit) {
+    AlertDialog.Builder(ctx).setTitle(title).setMessage(message)
+        .setPositiveButton("Clear") { _, _ ->
+            run()
+            android.widget.Toast.makeText(ctx, done, android.widget.Toast.LENGTH_SHORT).show()
+        }
+        .setNegativeButton("Cancel", null).show()
 }

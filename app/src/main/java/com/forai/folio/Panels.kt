@@ -60,8 +60,10 @@ fun applyInsets(v: View, extraTop: Int = 0, extraBottom: Int = 0, includeIme: Bo
 }
 
 fun fullScreenDialog(ctx: Context, content: View): Dialog {
-    val d = Dialog(ctx, android.R.style.Theme_DeviceDefault_NoActionBar)
+    val ui = Ui(ctx)
+    val d = Dialog(ctx, if (ui.dark) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
     d.setContentView(content)
+    d.window?.let { styleSystemBars(it, ui, ui.bar, ui.bar) }
     d.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     content.requestApplyInsets()
     return d

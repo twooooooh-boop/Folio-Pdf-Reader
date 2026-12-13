@@ -137,6 +137,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         ui = Ui(this)
+        applyActivityTheme(this, ui)
         buildUi()
         setContentView(root)
         showHome()
@@ -175,6 +176,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         val page = pdf.currentPage
         val d = doc
         ui = Ui(this)
+        applyActivityTheme(this, ui)
         buildUi()
         setContentView(root)
         if (d != null) showDoc(d, page) else showHome()
@@ -392,6 +394,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         pdf = PdfView(this)
         pdf.host = this
         pdf.night = Prefs.night
+        pdf.canvasColor = ui.bg
         pdf.presetMode(try { ViewMode.valueOf(Prefs.viewMode) } catch (_: Exception) { ViewMode.SCROLL })
         pdf.presetSpread(Prefs.spread)
         area.addView(pdf, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -552,7 +555,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun floatingBar(): LinearLayout {
         val l = LinearLayout(this)
         l.gravity = Gravity.CENTER
-        l.background = ui.rounded(if (ui.dark) 0xFF2A2E38.toInt() else Color.WHITE, 26, 1, ui.line)
+        l.background = ui.rounded(if (ui.dark) ui.chip else ui.bar, 26, 1, ui.line)
         l.elevation = ui.dpf(8f)
         l.setPadding(ui.dp(6), ui.dp(2), ui.dp(6), ui.dp(2))
         l.visibility = View.GONE
@@ -563,90 +566,64 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     private fun barBtn(ic: Ic, on: () -> Unit) = ui.icon(ic, ui.text, 44, on)
 
-    private fun buildHome(): ScrollView {
-        val sv = ScrollView(this)
-        sv.setBackgroundColor(ui.bg)
-        val col = LinearLayout(this)
-        col.orientation = LinearLayout.VERTICAL
-        col.setPadding(ui.dp(24), ui.dp(48 + 56), ui.dp(24), ui.dp(24))
-        col.addView(ui.label("Folio", 34f, ui.text, true))
-        val sub = ui.label("Read, mark up, sign and organise PDFs. Everything stays on your device.", 15f, ui.sub)
-        sub.setPadding(0, ui.dp(6), 0, ui.dp(24))
-        col.addView(sub)
-        col.addView(ui.button("Open a PDF", true) { pickPdf(REQ_OPEN) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        col.addView(ui.button("Scan to PDF") { startScan() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also { it.topMargin = ui.dp(10) })
-        val rec = Prefs.recents()
-        if (rec.isNotEmpty()) {
-            val h = ui.label("Recent", 13f, ui.sub, true)
-            h.setPadding(0, ui.dp(32), 0, ui.dp(8))
-            col.addView(h)
-            for (r in rec) {
-                val row = LinearLayout(this)
-                row.gravity = Gravity.CENTER_VERTICAL
-                row.background = ui.ripple(ui.rounded(ui.bar, 12))
-                row.setPadding(ui.dp(10), ui.dp(8), ui.dp(4), ui.dp(8))
-                val thumb = ImageView(this)
-                thumb.scaleType = ImageView.ScaleType.CENTER_CROP
-                thumb.background = ui.rounded(ui.chip, 8, 1, ui.line)
-                thumb.clipToOutline = true
-                thumb.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-                val tf = File(filesDir, "thumbs/" + r.uri.hashCode() + ".jpg")
-                if (tf.exists()) {
-                    try {
-                        thumb.setImageBitmap(android.graphics.BitmapFactory.decodeFile(tf.path))
-                    } catch (_: Throwable) {
-                    }
-                }
-                row.addView(thumb, LinearLayout.LayoutParams(ui.dp(46), ui.dp(60)).also { it.rightMargin = ui.dp(12) })
-                val tcol = LinearLayout(this)
-                tcol.orientation = LinearLayout.VERTICAL
-                val t = ui.label(r.name, 15f, ui.text, true)
-                t.maxLines = 1
-                t.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-                tcol.addView(t)
-                val ago = android.text.format.DateUtils.getRelativeTimeSpanString(r.time, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)
-                tcol.addView(ui.label((if (r.pages > 0) "${r.pages} page${if (r.pages == 1) "" else "s"} · " else "") + ago, 12f, ui.sub))
-                row.addView(tcol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                row.addView(ui.icon(Ic.CLOSE, ui.sub, 40) {
-                    Prefs.removeRecent(r.uri)
-                    if (doc == null) {
-                        showHome()
-                        home.parent?.let { }
-                    }
-                })
-                row.setOnClickListener { open(Uri.parse(r.uri)) }
-                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                lp.bottomMargin = ui.dp(8)
-                col.addView(row, lp)
-            }
+    private fun buildHome(): ScrollView = buildHomeView(this, ui, object : HomeActions {
+        override fun openPdf() = pickPdf(REQ_OPEN)
+        override fun scan() = startScan()
+        override fun themes() = showThemes()
+        override fun settings() = showSettings()
+        override fun menu(anchor: View) = showMenu(anchor)
+        override fun openRecent(uri: String) = open(Uri.parse(uri))
+        override fun refresh() {
+            if (doc == null) showHome()
         }
-        sv.addView(col)
-        return sv
-    }
+    })
 
     private fun showHome() {
         // rebuild so the recent list is current
         val parent = home.parent as? FrameLayout
         if (parent != null) {
             val idx = parent.indexOfChild(home)
+            val scroll = home.scrollY
             parent.removeView(home)
             home = buildHome()
             parent.addView(home, idx, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            home.post { home.scrollTo(0, scroll) }
         }
         home.visibility = View.VISIBLE
         pdf.visibility = View.INVISIBLE
         pageLabel.visibility = View.GONE
         bottom.visibility = View.GONE
         setChrome(true, false)
-        titleView.text = "Folio"
-        undoBtn.visibility = View.GONE
-        redoBtn.visibility = View.GONE
-        saveBtn.visibility = View.GONE
+        topStack.visibility = View.GONE
+        root.background = Backdrop(ui)
+        styleSystemBars(window, ui, ui.bg, ui.bg2)
+    }
+
+    private fun showThemes() = themeDialog(this, ui) { applyTheme() }
+
+    /** Rebuilds the screen in the newly picked theme, keeping the open document. */
+    private fun applyTheme() {
+        val page = pdf.currentPage
+        val d = doc
+        pagesPanel?.dismiss()
+        pagesPanel = null
+        ui = Ui(this)
+        applyActivityTheme(this, ui)
+        buildUi()
+        setContentView(root)
+        if (d != null) {
+            showDoc(d, page)
+            refreshSaveBadge()
+        } else showHome()
     }
 
     private fun showDoc(d: PdfDoc, page: Int) {
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(root.windowToken, 0)
         home.visibility = View.GONE
         pdf.visibility = View.VISIBLE
+        topStack.visibility = View.VISIBLE
+        root.setBackgroundColor(ui.bar)
+        styleSystemBars(window, ui, ui.bar, ui.bar)
         pageLabel.visibility = View.VISIBLE
         bottom.visibility = View.VISIBLE
         undoBtn.visibility = View.VISIBLE
@@ -1001,9 +978,10 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun showSaveMenu(anchor: View) {
         if (doc == null) return
         val m = PopupMenu(this, anchor)
-        m.menu.add(0, 1, 0, "Save")
-        m.menu.add(0, 2, 0, "Save as new…")
-        m.menu.add(0, 3, 0, "Save a copy…")
+        m.menu.setGroupDividerEnabled(true)
+        m.menu.add(1, 1, 0, "Save")
+        m.menu.add(2, 2, 0, "Save as new…")
+        m.menu.add(3, 3, 0, "Save a copy…")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> saveInPlace(null)
@@ -1198,32 +1176,34 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     private fun showMenu(anchor: View) {
         val m = PopupMenu(this, anchor)
-        m.menu.add(0, 1, 0, "Open PDF…")
-        m.menu.add(0, 13, 0, "Scan to PDF…")
+        m.menu.setGroupDividerEnabled(true)
+        m.menu.add(1, 1, 0, "Open PDF…")
+        m.menu.add(13, 13, 0, "Scan to PDF…")
         if (doc != null) {
-            m.menu.add(0, 2, 0, "Contents")
-            m.menu.add(0, 3, 0, "Go to page…")
-            m.menu.add(0, 11, 0, "Marks list…")
-            m.menu.add(0, 19, 0, "Comments list…")
-            m.menu.add(0, 12, 0, if (pdf.mode == ViewMode.BOOK) "Switch to scroll view" else "Switch to book view")
-            m.menu.add(0, 21, 0, if (Prefs.spread) "Two pages side by side: on" else "Two pages side by side: off")
-            m.menu.add(0, 20, 0, if (pdf.autoSpeed > 0f) "Stop auto-scroll" else "Auto-scroll…")
-            m.menu.add(0, 4, 0, if (Prefs.night) "Night mode: on" else "Night mode: off")
-            m.menu.add(0, 5, 0, "Save a copy…")
-            m.menu.add(0, 6, 0, "Share")
-            m.menu.add(0, 7, 0, "Print")
-            m.menu.add(0, 9, 0, "Close document")
+            m.menu.add(2, 2, 0, "Contents")
+            m.menu.add(3, 3, 0, "Go to page…")
+            m.menu.add(11, 11, 0, "Marks list…")
+            m.menu.add(19, 19, 0, "Comments list…")
+            m.menu.add(12, 12, 0, if (pdf.mode == ViewMode.BOOK) "Switch to scroll view" else "Switch to book view")
+            m.menu.add(21, 21, 0, if (Prefs.spread) "Two pages side by side: on" else "Two pages side by side: off")
+            m.menu.add(20, 20, 0, if (pdf.autoSpeed > 0f) "Stop auto-scroll" else "Auto-scroll…")
+            m.menu.add(4, 4, 0, if (Prefs.night) "Night mode: on" else "Night mode: off")
+            m.menu.add(5, 5, 0, "Save a copy…")
+            m.menu.add(6, 6, 0, "Share")
+            m.menu.add(7, 7, 0, "Print")
+            m.menu.add(9, 9, 0, "Close document")
         }
         if (doc != null) {
-            m.menu.add(0, 17, 0, "Bookmarks…")
-            m.menu.add(0, 16, 0, "More tools…")
+            m.menu.add(17, 17, 0, "Bookmarks…")
+            m.menu.add(16, 16, 0, "More tools…")
         }
-        m.menu.add(0, 15, 0, "Settings")
-        m.menu.add(0, 22, 0, "Quick tour")
-        m.menu.add(0, 18, 0, "Report a problem…")
-        m.menu.add(0, 8, 0, if (Prefs.keepAwake) "Keep screen on: on" else "Keep screen on: off")
-        m.menu.add(0, 10, 0, "Clear saved signature")
-        m.menu.add(0, 14, 0, "Clear saved initials")
+        m.menu.add(23, 23, 0, "Themes")
+        m.menu.add(15, 15, 0, "Settings")
+        m.menu.add(22, 22, 0, "Quick tour")
+        m.menu.add(18, 18, 0, "Report a problem…")
+        m.menu.add(8, 8, 0, if (Prefs.keepAwake) "Keep screen on: on" else "Keep screen on: off")
+        m.menu.add(10, 10, 0, "Clear saved signature")
+        m.menu.add(14, 14, 0, "Clear saved initials")
         m.setOnMenuItemClickListener { it ->
             when (it.itemId) {
                 1 -> pickPdf(REQ_OPEN)
@@ -1251,19 +1231,18 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
                 21 -> toggleSpread()
                 22 -> showTour(this)
                 19 -> openComments()
-                10 -> {
+                10 -> confirmClear(this, "Clear saved signature?", "You will need to draw it again.", "Signature cleared") {
                     Prefs.setSignature(null)
-                    toast("Signature cleared")
                 }
                 13 -> startScan()
                 15 -> showSettings()
                 16 -> toolsDialog()
                 17 -> showBookmarks()
                 18 -> shareReport()
-                14 -> {
+                14 -> confirmClear(this, "Clear saved initials?", "You will need to draw them again.", "Initials cleared") {
                     Prefs.setSignature(null, "initials")
-                    toast("Initials cleared")
                 }
+                23 -> showThemes()
             }
             true
         }
@@ -1458,10 +1437,11 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
 
     private fun pickShape(v: View) {
         val m = PopupMenu(this, v)
-        m.menu.add(0, 1, 0, "Rectangle")
-        m.menu.add(0, 2, 0, "Oval")
-        m.menu.add(0, 3, 0, "Line")
-        m.menu.add(0, 4, 0, "Arrow")
+        m.menu.setGroupDividerEnabled(true)
+        m.menu.add(1, 1, 0, "Rectangle")
+        m.menu.add(2, 2, 0, "Oval")
+        m.menu.add(3, 3, 0, "Line")
+        m.menu.add(4, 4, 0, "Arrow")
         m.setOnMenuItemClickListener {
             val t = when (it.itemId) {
                 1 -> Tool.RECT
@@ -2085,7 +2065,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         } catch (_: Exception) {
             ""
         }
-        settingsDialog(this, ui, v) { applySettings() }
+        settingsDialog(this, ui, v, { showThemes() }) { applySettings() }
     }
 
     private fun applySettings() {

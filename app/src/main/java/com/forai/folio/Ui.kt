@@ -23,18 +23,22 @@ import android.widget.TextView
 /** Colours and small view factories. Everything is built in code so there are no layout files to keep in sync. */
 class Ui(val ctx: Context) {
     val density = ctx.resources.displayMetrics.density
-    val dark = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    private val night = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    private val pal = Themes.resolve(Prefs.theme, night)
+    val dark = pal.dark
 
     fun dp(v: Int) = (v * density + 0.5f).toInt()
     fun dpf(v: Float) = v * density
 
-    val bg = if (dark) 0xFF15171C.toInt() else 0xFFE9ECF1.toInt()
-    val bar = if (dark) 0xFF1E2128.toInt() else Color.WHITE
-    val text = if (dark) 0xFFE8EAF0.toInt() else 0xFF1B1E26.toInt()
-    val sub = if (dark) 0xFF9AA1B0.toInt() else 0xFF5F6675.toInt()
-    val accent = 0xFF3D7BFF.toInt()
-    val line = if (dark) 0xFF2D313B.toInt() else 0xFFD8DCE4.toInt()
-    val chip = if (dark) 0xFF2A2E38.toInt() else 0xFFF0F2F6.toInt()
+    val bg = pal.bg
+    val bg2 = pal.bg2
+    val bar = pal.bar
+    val text = pal.text
+    val sub = pal.sub
+    val accent = pal.accent
+    val accent2 = pal.accent2
+    val line = pal.line
+    val chip = pal.chip
 
     fun rounded(color: Int, radius: Int, stroke: Int = 0, strokeColor: Int = 0): GradientDrawable {
         val g = GradientDrawable()
@@ -108,7 +112,7 @@ class Ui(val ctx: Context) {
 enum class Ic {
     SELECT, PEN, MARKER, ERASER, RECT, OVAL, LINE, ARROW, TEXT, NOTE, SIGN, UNDO, REDO, SEARCH, PAGES, LIST,
     MORE, SAVE, CLOSE, UP, DOWN, OPEN, MOON, COPY, TRASH, ROTATE, EXTRACT, PLUS, CHECK, UNDERLINE, STRIKE, EDIT,
-    IMAGE, STYLE, ALIGN_L, ALIGN_C, ALIGN_R, BOOK, SCROLL, STAMP, SCAN, CAMERA, CROP, WAND, REDACT, BOOKMARK, SETTINGS
+    IMAGE, STYLE, PALETTE, ALIGN_L, ALIGN_C, ALIGN_R, BOOK, SCROLL, STAMP, SCAN, CAMERA, CROP, WAND, REDACT, BOOKMARK, SETTINGS
 }
 
 /** Simple geometric icons drawn on a 24x24 grid. */
@@ -292,6 +296,13 @@ class IconDrawable(val ic: Ic, var color: Int) : Drawable() {
                 c.drawRoundRect(RectF(4f, 5f, 20f, 19f), 2f, 2f, p)
                 dot(c, 9f, 10f)
                 poly(c, false, 4f, 17f, 10f, 12f, 14f, 16f, 17f, 13f, 20f, 16f)
+            }
+            Ic.PALETTE -> {
+                c.drawCircle(12f, 12f, 8.5f, p)
+                dot(c, 8f, 10f)
+                dot(c, 12f, 7.5f)
+                dot(c, 16f, 10f)
+                dot(c, 9f, 15f)
             }
             Ic.STYLE -> {
                 line(c, 4f, 7f, 20f, 7f)

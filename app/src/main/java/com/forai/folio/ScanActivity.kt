@@ -219,6 +219,8 @@ class ScanActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         ui = Ui(this)
+        applyActivityTheme(this, ui)
+        styleSystemBars(window, ui, ui.bg, ui.bg)
         hasDoc = intent.getBooleanExtra("hasDoc", false)
         dir = File(cacheDir, "scan")
         dir.mkdirs()
@@ -430,12 +432,13 @@ class ScanActivity : Activity() {
 
     private fun pageMenu(anchor: View, i: Int) {
         val m = PopupMenu(this, anchor)
-        m.menu.add(0, 1, 0, "Edit")
-        m.menu.add(0, 2, 0, "Rotate right")
-        m.menu.add(0, 3, 0, "Rotate left")
-        if (i > 0) m.menu.add(0, 4, 0, "Move earlier")
-        if (i < pages.size - 1) m.menu.add(0, 5, 0, "Move later")
-        m.menu.add(0, 6, 0, "Delete")
+        m.menu.setGroupDividerEnabled(true)
+        m.menu.add(1, 1, 0, "Edit")
+        m.menu.add(2, 2, 0, "Rotate right")
+        m.menu.add(3, 3, 0, "Rotate left")
+        if (i > 0) m.menu.add(4, 4, 0, "Move earlier")
+        if (i < pages.size - 1) m.menu.add(5, 5, 0, "Move later")
+        m.menu.add(6, 6, 0, "Delete")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> openEditor(i, 0)

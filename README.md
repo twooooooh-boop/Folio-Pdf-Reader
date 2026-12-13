@@ -8,6 +8,7 @@ Android Studio: open this folder and run. GitHub Actions: push to `main`; `.gith
 
 ## What it does
 
+- Home screen: open, scan, themes and settings; a "Continue reading" card; recent files as a list or grid with search, pinning and confirmed clearing. 12 themes plus Follow system.
 - Two reading modes: scroll (continuous) and book view (one page at a time, swipe sideways). Toggle with the book icon left of the page slider. On a screen wider than tall, book view can show two pages side by side (menu or Settings; the cover sits alone, like a printed book). Auto-scroll (menu) reads hands-free in scroll view; tap the page to stop.
 - Page slider above the tools: pinch or double-tap to zoom it for long documents (page numbers appear as you zoom; two fingers pan it); drag to travel; coloured dots mark pages that hold drawings, markup, text, notes, pictures or shapes. Tap a dot for a preview panel of what is on that page, with Locate (jump to it) and Close.
 - Smooth continuous reading: tiled rendering, pinch / double-tap zoom, fling, fast scroller, night mode, remembers your page.
@@ -35,5 +36,5 @@ Android Studio: open this folder and run. GitHub Actions: push to `main`; `.gith
 - `PdfView.kt` the reading surface and all touch tools
 - `Annot.kt` annotation model, undo / redo
 - `AnnotPdf.kt` writing and reading annotations in the PDF file
-- `MainActivity.kt` screens, tools, saving; `Panels.kt` dialogs; `Ui.kt` icons and styling
+- `MainActivity.kt` screens, tools, saving; `Panels.kt` dialogs; `Home.kt` home screen; `Themes.kt` colour themes and background; `Ui.kt` icons and styling
 - `app/folio.keystore` signing key, committed so every build installs over the last

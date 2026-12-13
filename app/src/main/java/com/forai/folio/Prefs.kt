@@ -21,6 +21,22 @@ object Prefs {
         get() = sp.getBoolean("night", false)
         set(v) = sp.edit().putBoolean("night", v).apply()
 
+    var theme: String
+        get() = sp.getString("theme", "system") ?: "system"
+        set(v) = sp.edit().putString("theme", v).apply()
+
+    var homeGrid: Boolean
+        get() = sp.getBoolean("homeGrid", false)
+        set(v) = sp.edit().putBoolean("homeGrid", v).apply()
+
+    fun isPinned(uri: String) = sp.getStringSet("pins", emptySet())?.contains(uri) == true
+
+    fun setPinned(uri: String, on: Boolean) {
+        val set = HashSet(sp.getStringSet("pins", emptySet()) ?: emptySet())
+        if (on) set.add(uri) else set.remove(uri)
+        sp.edit().putStringSet("pins", set).apply()
+    }
+
     var keepAwake: Boolean
         get() = sp.getBoolean("awake", true)
         set(v) = sp.edit().putBoolean("awake", v).apply()
@@ -90,14 +106,17 @@ object Prefs {
         val old = recents().firstOrNull { it.uri == uri }
         val list = recents().filter { it.uri != uri }.toMutableList()
         list.add(0, Recent(uri, name, System.currentTimeMillis(), old?.pages ?: 0))
-        saveRecents(list.take(12))
+        saveRecents(list.filterIndexed { i, r -> i < 12 || isPinned(r.uri) })
     }
 
     fun setRecentPages(uri: String, pages: Int) {
         saveRecents(recents().map { if (it.uri == uri) Recent(it.uri, it.name, it.time, pages) else it })
     }
 
-    fun clearRecents() = saveRecents(emptyList())
+    fun clearRecents() {
+        sp.edit().remove("pins").apply()
+        saveRecents(emptyList())
+    }
 
     fun bookmarks(key: String): MutableList<Bookmark> {
         val out = ArrayList<Bookmark>()
@@ -118,7 +137,10 @@ object Prefs {
         sp.edit().putString("bm_" + key.hashCode(), a.toString()).apply()
     }
 
-    fun removeRecent(uri: String) = saveRecents(recents().filter { it.uri != uri })
+    fun removeRecent(uri: String) {
+        setPinned(uri, false)
+        saveRecents(recents().filter { it.uri != uri })
+    }
 
     private fun saveRecents(l: List<Recent>) {
         val a = JSONArray()

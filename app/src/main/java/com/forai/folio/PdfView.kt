@@ -430,6 +430,75 @@ class PdfView(ctx: Context) : View(ctx) {
         animatePanX(width / 2f - centerOf(target) * ppp)
     }
 
+    fun select(a: Annot?) {
+        if (selected === a && group.isEmpty()) return
+        group.clear()
+        if (a == null) multiMode = false else if (multiMode) group.add(a)
+        selected = a
+        host?.onAnnotSelected(a)
+        host?.onGroupChanged(0)
+        invalidate()
+    }
+
+    /** Everything that is selected: the whole group in multi mode, otherwise the single mark. */
+    fun selection(): List<Annot> = if (multiMode && group.isNotEmpty()) group.toList() else listOfNotNull(selected)
+
+    fun startMulti() {
+        val s = selected ?: return
+        multiMode = true
+        group.clear()
+        group.add(s)
+        host?.onGroupChanged(1)
+        invalidate()
+    }
+
+    fun stopMulti() {
+        multiMode = false
+        group.clear()
+        host?.onGroupChanged(0)
+        invalidate()
+    }
+
+    fun selectGroup(items: List<Annot>) {
+        if (items.isEmpty()) {
+            select(null)
+            return
+        }
+        multiMode = items.size > 1
+        group.clear()
+        if (multiMode) group.addAll(items)
+        selected = items.last()
+        host?.onAnnotSelected(selected)
+        host?.onGroupChanged(group.size)
+        invalidate()
+    }
+
+    fun selectAllOnPage(pg: Int) {
+        val items = store?.forPage(pg) ?: return
+        if (items.isEmpty()) return
+        selectGroup(items)
+    }
+
+    private fun toggleGroup(a: Annot?) {
+        if (a == null) return
+        if (!group.remove(a)) group.add(a)
+        selected = group.lastOrNull()
+        if (group.isEmpty()) multiMode = false
+        host?.onAnnotSelected(selected)
+        host?.onGroupChanged(group.size)
+        invalidate()
+    }
+
+    fun clearTextSelection() {
+        if (textSel != null) {
+            textSel = null
+            host?.onTextSelection(null)
+            invalidate()
+        }
+    }
+
+    fun refresh() = invalidate()
+
     // A "spread" is what one screen shows in book view: one page, or two facing pages when [two] is on.
     // With two pages up, an empty slot is placed before page 1 so the cover sits alone on the right.
 

@@ -21,10 +21,10 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /** Colours and small view factories. Everything is built in code so there are no layout files to keep in sync. */
-class Ui(val ctx: Context) {
+class Ui(val ctx: Context, themeId: String = Prefs.theme) {
     val density = ctx.resources.displayMetrics.density
     private val night = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    private val pal = Themes.resolve(Prefs.theme, night)
+    private val pal = Themes.resolve(themeId, night)
     val dark = pal.dark
 
     fun dp(v: Int) = (v * density + 0.5f).toInt()

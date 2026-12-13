@@ -27,7 +27,6 @@ import android.widget.FrameLayout
 import android.widget.GridView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -431,8 +430,7 @@ class ScanActivity : Activity() {
     }
 
     private fun pageMenu(anchor: View, i: Int) {
-        val m = PopupMenu(this, anchor)
-        m.menu.setGroupDividerEnabled(true)
+        val m = RoundMenu(this, anchor)
         m.menu.add(1, 1, 0, "Edit")
         m.menu.add(2, 2, 0, "Rotate right")
         m.menu.add(3, 3, 0, "Rotate left")

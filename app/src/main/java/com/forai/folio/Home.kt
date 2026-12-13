@@ -13,7 +13,6 @@ import android.view.ViewOutlineProvider
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
@@ -66,9 +65,12 @@ fun buildHomeView(ctx: Context, ui: Ui, act: HomeActions): ScrollView {
 
     val head = LinearLayout(ctx)
     head.gravity = Gravity.CENTER_VERTICAL
-    head.addView(sectionTitle(ctx, ui, "Recent files"), LinearLayout.LayoutParams(0, WRAP, 1f))
+    // baseline alignment would push the small buttons down over the search box
+    head.isBaselineAligned = false
+    head.setPadding(0, ui.dp(22), 0, ui.dp(12))
+    head.addView(ui.label("Recent files", 17f, ui.text, true), LinearLayout.LayoutParams(0, WRAP, 1f))
     val layoutBtn = pill(ctx, ui, if (Prefs.homeGrid) "List" else "Grid")
-    head.addView(layoutBtn, LinearLayout.LayoutParams(WRAP, WRAP).also { it.topMargin = ui.dp(18) })
+    head.addView(layoutBtn)
     val clear = pill(ctx, ui, "Clear all")
     clear.setOnClickListener {
         confirmClear(ctx, "Clear recent files?", "The list and pins are removed. Your PDF files are not deleted.", "Recent files cleared") {
@@ -77,10 +79,7 @@ fun buildHomeView(ctx: Context, ui: Ui, act: HomeActions): ScrollView {
             act.refresh()
         }
     }
-    head.addView(clear, LinearLayout.LayoutParams(WRAP, WRAP).also {
-        it.topMargin = ui.dp(18)
-        it.leftMargin = ui.dp(8)
-    })
+    head.addView(clear, LinearLayout.LayoutParams(WRAP, WRAP).also { it.leftMargin = ui.dp(8) })
     col.addView(head)
 
     var search: EditText? = null
@@ -105,6 +104,7 @@ fun buildHomeView(ctx: Context, ui: Ui, act: HomeActions): ScrollView {
             for ((i, r) in shown.withIndex()) {
                 if (i % 2 == 0) {
                     row = LinearLayout(ctx)
+                    row.isBaselineAligned = false
                     items.addView(row)
                 }
                 row?.addView(gridCard(ctx, ui, act, r), LinearLayout.LayoutParams(0, WRAP, 1f).also {
@@ -155,6 +155,15 @@ private fun gradient(ui: Ui, radius: Int): GradientDrawable {
 }
 
 private fun card(ui: Ui) = ui.rounded(ui.bar, 18, 1, ui.line)
+
+/** Pinned files get an accent-tinted card with an accent edge. */
+private fun fileCard(ui: Ui, r: Recent) =
+    if (Prefs.isPinned(r.uri)) ui.rounded(mix(ui.bar, ui.accent, if (ui.dark) 0.28f else 0.14f), 18, 2, ui.accent) else card(ui)
+
+private fun mix(a: Int, b: Int, t: Float): Int {
+    fun ch(shift: Int) = (((a shr shift) and 0xFF) * (1 - t) + ((b shr shift) and 0xFF) * t).toInt() shl shift
+    return (0xFF shl 24) or ch(16) or ch(8) or ch(0)
+}
 
 private fun header(ctx: Context, ui: Ui, act: HomeActions): View {
     val row = LinearLayout(ctx)
@@ -258,8 +267,7 @@ private fun moreButton(ctx: Context, ui: Ui, act: HomeActions, r: Recent): Image
     val more = ui.icon(Ic.MORE, ui.sub, 40)
     more.setOnClickListener {
         val pinned = Prefs.isPinned(r.uri)
-        val m = PopupMenu(ctx, more)
-        m.menu.setGroupDividerEnabled(true)
+        val m = RoundMenu(ctx, more)
         m.menu.add(1, 1, 0, "Open")
         m.menu.add(2, 2, 0, if (pinned) "Unpin" else "Pin to top")
         m.menu.add(3, 3, 0, "Remove from recent")
@@ -312,7 +320,7 @@ private fun continueCard(ctx: Context, ui: Ui, act: HomeActions, r: Recent): Vie
 private fun listRow(ctx: Context, ui: Ui, act: HomeActions, r: Recent): View {
     val row = LinearLayout(ctx)
     row.gravity = Gravity.CENTER_VERTICAL
-    row.background = ui.ripple(card(ui))
+    row.background = ui.ripple(fileCard(ui, r))
     row.setPadding(ui.dp(10), ui.dp(10), ui.dp(4), ui.dp(10))
     row.addView(thumb(ctx, ui, r), LinearLayout.LayoutParams(ui.dp(46), ui.dp(60)).also { it.rightMargin = ui.dp(12) })
     val col = LinearLayout(ctx)
@@ -328,7 +336,7 @@ private fun listRow(ctx: Context, ui: Ui, act: HomeActions, r: Recent): View {
 private fun gridCard(ctx: Context, ui: Ui, act: HomeActions, r: Recent): View {
     val col = LinearLayout(ctx)
     col.orientation = LinearLayout.VERTICAL
-    col.background = ui.ripple(card(ui))
+    col.background = ui.ripple(fileCard(ui, r))
     col.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(4))
     col.addView(thumb(ctx, ui, r), LinearLayout.LayoutParams(MATCH, ui.dp(150)))
     col.addView(nameLabel(ui, r.name, 1).also { it.setPadding(ui.dp(2), ui.dp(8), 0, 0) })

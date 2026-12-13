@@ -17,7 +17,6 @@ import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -68,7 +67,13 @@ fun toggleRow(ctx: Context, ui: Ui, label: String, sub: String?, on: Boolean, on
 
 // ------------------------------------------------------------------ settings
 
-fun settingsDialog(ctx: Context, ui: Ui, version: String, onTheme: () -> Unit, onChanged: () -> Unit) {
+interface SettingsActions {
+    fun themes(settings: Dialog)
+    fun tour()
+    fun report()
+}
+
+fun settingsDialog(ctx: Context, ui: Ui, version: String, actions: SettingsActions, onChanged: () -> Unit) {
     val root = LinearLayout(ctx)
     root.orientation = LinearLayout.VERTICAL
     root.setBackgroundColor(ui.bg)
@@ -89,8 +94,7 @@ fun settingsDialog(ctx: Context, ui: Ui, version: String, onTheme: () -> Unit, o
 
     section("Look")
     col.addView(ui.button("Theme: " + Themes.name(Prefs.theme)) {
-        dialog?.dismiss()
-        onTheme()
+        dialog?.let { actions.themes(it) }
     }, fill(ctx).also { it.setMargins(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4)) })
 
     section("Reading")
@@ -135,12 +139,19 @@ fun settingsDialog(ctx: Context, ui: Ui, version: String, onTheme: () -> Unit, o
         Prefs.clearRecents()
         File(ctx.filesDir, "thumbs").deleteRecursively()
     }
-    action("Clear saved signature and initials", "You will need to draw them again.", "Signature and initials cleared") {
+    action("Clear saved signature", "You will need to draw it again.", "Signature cleared") {
         Prefs.setSignature(null)
+    }
+    action("Clear saved initials", "You will need to draw them again.", "Initials cleared") {
         Prefs.setSignature(null, "initials")
     }
     action("Delete unsaved-edit drafts", "Edits you have not saved will be lost for good.", "Drafts deleted") {
         File(ctx.filesDir, "drafts").deleteRecursively()
+    }
+
+    section("Help")
+    for ((label, run) in listOf<Pair<String, () -> Unit>>("Quick tour" to { actions.tour() }, "Report a problem…" to { actions.report() })) {
+        col.addView(ui.button(label) { run() }, fill(ctx).also { it.setMargins(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4)) })
     }
 
     section("About")
@@ -195,8 +206,7 @@ fun bookmarksDialog(ctx: Context, ui: Ui, items: MutableList<Bookmark>, current:
             row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             val more = ui.icon(Ic.MORE, ui.sub, 40)
             more.setOnClickListener { v ->
-                val m = PopupMenu(ctx, v)
-                m.menu.setGroupDividerEnabled(true)
+                val m = RoundMenu(ctx, v)
                 m.menu.add(1, 1, 0, "Rename")
                 m.menu.add(2, 2, 0, "Delete")
                 m.setOnMenuItemClickListener {
@@ -386,13 +396,13 @@ fun progressDialog(ctx: Context, ui: Ui, initial: String): Pair<AlertDialog, Tex
 
 private val tourSteps = listOf(
     "Welcome to Folio" to "Open a PDF from the home screen, or from any app with Share or Open with. Everything stays on your device.",
-    "Read your way" to "The book icon beside the page slider switches between scrolling and one page at a time. Pinch or double-tap to zoom. On a wide screen, the menu can show two pages side by side, and Auto-scroll reads for you.",
+    "Read your way" to "The book icon beside the page slider switches between scrolling and one page at a time. Pinch or double-tap to zoom. On a wide screen, Settings can show two pages side by side, and Auto-scroll in the menu reads for you.",
     "Mark it up" to "Pen, highlighter, text, notes, stamps and signatures sit in the toolbar. The select tool moves and resizes marks. Undo covers marks and page changes alike.",
     "Find things" to "Search shows every match with the words around it, grouped by page. Match case and Whole word are under the search bar.",
-    "Safe to leave" to "Tap the floppy icon to save. If Folio closes before you do, your page changes and marks are offered back next time. You can replay this tour from the menu."
+    "Safe to leave" to "Tap the floppy icon to save. If Folio closes before you do, your page changes and marks are offered back next time. You can replay this tour from Settings."
 )
 
-/** A short walk through the main ideas, shown once on first launch and again from the menu. */
+/** A short walk through the main ideas, shown once on first launch and again from Settings. */
 fun showTour(ctx: Context, step: Int = 0) {
     val last = step >= tourSteps.size - 1
     val (title, msg) = tourSteps[step]

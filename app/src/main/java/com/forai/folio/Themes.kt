@@ -2,6 +2,11 @@ package com.forai.folio
 
 import android.app.Activity
 import android.app.Dialog
+import android.widget.TextView
+import android.widget.FrameLayout
+import android.view.ViewOutlineProvider
+import android.graphics.drawable.GradientDrawable
+import android.graphics.Outline
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.ColorFilter
@@ -133,69 +138,151 @@ class Backdrop(private val ui: Ui) : Drawable() {
     override fun getOpacity() = PixelFormat.OPAQUE
 }
 
-/** Grid of theme previews. Picking one saves it and calls [onPicked]. */
-fun themeDialog(ctx: Context, ui: Ui, onPicked: () -> Unit) {
-    val root = LinearLayout(ctx)
-    root.orientation = LinearLayout.VERTICAL
-    root.setBackgroundColor(ui.bg)
+/** A small mock of the home screen drawn in the colours of one theme. */
+private fun themePreview(ctx: Context, themeId: String): View {
+    val p = Ui(ctx, themeId)
+    val box = LinearLayout(ctx)
+    box.orientation = LinearLayout.VERTICAL
+    box.background = Backdrop(p)
+    box.setPadding(p.dp(14), p.dp(10), p.dp(14), p.dp(12))
+    val full = ViewGroup.LayoutParams.MATCH_PARENT
+    val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+    fun gap(top: Int) = LinearLayout.LayoutParams(full, wrap).also { it.topMargin = p.dp(top) }
+
+    box.addView(p.label("Folio", 20f, p.text, true))
+
+    val hero = p.label("Open a PDF", 15f, -1, true)
+    val grad = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(p.accent, p.accent2))
+    grad.cornerRadius = p.dpf(16f)
+    hero.background = grad
+    hero.setPadding(p.dp(14), p.dp(14), p.dp(14), p.dp(14))
+    box.addView(hero, gap(8))
+
+    val tiles = LinearLayout(ctx)
+    for ((i, name) in listOf("Scan", "Themes", "Settings").withIndex()) {
+        val t = p.label(name, 11f, p.text, true)
+        t.gravity = Gravity.CENTER
+        t.setPadding(0, p.dp(8), 0, p.dp(8))
+        t.background = p.rounded(p.bar, 12, 1, p.line)
+        tiles.addView(t, LinearLayout.LayoutParams(0, wrap, 1f).also { if (i > 0) it.leftMargin = p.dp(8) })
+    }
+    box.addView(tiles, gap(8))
+
+    fun file(name: String, info: String, pinned: Boolean) {
+        val row = LinearLayout(ctx)
+        row.orientation = LinearLayout.VERTICAL
+        row.setPadding(p.dp(12), p.dp(6), p.dp(12), p.dp(6))
+        row.background = if (pinned) p.rounded(p.chip, 12, 2, p.accent) else p.rounded(p.bar, 12, 1, p.line)
+        row.addView(p.label(name, 12f, p.text, true))
+        row.addView(p.label(info, 10f, p.sub))
+        box.addView(row, gap(6))
+    }
+    file("Pinned file.pdf", "★ 12 pages", true)
+    file("Recent file.pdf", "3 pages", false)
+
+    box.outlineProvider = object : ViewOutlineProvider() {
+        override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, p.dpf(20f))
+    }
+    box.clipToOutline = true
+    return box
+}
+
+/**
+ * Theme screen: tapping a theme only changes the preview at the top. Apply saves it and the screen
+ * stays open in the new colours; [onClosed] runs when the person leaves.
+ */
+fun themeDialog(ctx: Context, onApply: () -> Unit, onClosed: () -> Unit) {
+    var selected = Prefs.theme
     var dialog: Dialog? = null
-    val head = LinearLayout(ctx)
-    head.gravity = Gravity.CENTER_VERTICAL
-    head.setBackgroundColor(ui.bar)
-    val t = ui.label("Themes", 18f, ui.text, true)
-    t.setPadding(ui.dp(16), 0, 0, 0)
-    head.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-    head.addView(ui.icon(Ic.CLOSE) { dialog?.dismiss() })
-    root.addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(56)))
+    var scrollY = 0
 
-    val col = LinearLayout(ctx)
-    col.orientation = LinearLayout.VERTICAL
-    col.setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(24))
+    fun build(): View {
+        val ui = Ui(ctx)
+        val full = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val root = LinearLayout(ctx)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(ui.bg)
 
-    fun pick(id: String) {
-        Prefs.theme = id
-        dialog?.dismiss()
-        onPicked()
+        val head = LinearLayout(ctx)
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.setBackgroundColor(ui.bar)
+        val t = ui.label("Themes", 18f, ui.text, true)
+        t.setPadding(ui.dp(16), 0, 0, 0)
+        head.addView(t, LinearLayout.LayoutParams(0, wrap, 1f))
+        head.addView(ui.icon(Ic.CLOSE) { dialog?.dismiss() })
+        root.addView(head, LinearLayout.LayoutParams(full, ui.dp(56)))
+
+        val holder = FrameLayout(ctx)
+        holder.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(6))
+        holder.addView(themePreview(ctx, selected))
+
+        val col = LinearLayout(ctx)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(12))
+        val scroll = ScrollView(ctx)
+        val apply = ui.button("Apply", true) {
+            if (selected != Prefs.theme) {
+                scrollY = scroll.scrollY
+                Prefs.theme = selected
+                onApply()
+                val next = build()
+                dialog?.setContentView(next)
+                val now = Ui(ctx)
+                dialog?.window?.let { styleSystemBars(it, now, now.bar, now.bar) }
+                next.requestApplyInsets()
+            }
+        }
+
+        val cards = ArrayList<Pair<String, TextView>>()
+        fun paint() {
+            for ((id, v) in cards) {
+                val pal = Ui(ctx, id)
+                val on = id == selected
+                v.text = (if (id == "system") "Follow system" else Themes.name(id)) + if (on) "  ✓" else ""
+                v.background = pal.ripple(pal.rounded(pal.bg, 16, if (on) 3 else 1, if (on) pal.accent else pal.line))
+                v.setTextColor(pal.text)
+            }
+            apply.text = if (selected == Prefs.theme) "Applied" else "Apply " + Themes.name(selected)
+            apply.alpha = if (selected == Prefs.theme) 0.6f else 1f
+        }
+
+        var row: LinearLayout? = null
+        val ids = listOf("system") + Themes.all.map { it.id }
+        for ((i, id) in ids.withIndex()) {
+            if (i % 2 == 0) {
+                row = LinearLayout(ctx)
+                col.addView(row)
+            }
+            val v = ui.label("", 14f, ui.text, true)
+            v.setPadding(ui.dp(14), ui.dp(18), ui.dp(10), ui.dp(18))
+            v.setOnClickListener {
+                selected = id
+                holder.removeAllViews()
+                holder.addView(themePreview(ctx, id))
+                paint()
+            }
+            cards.add(id to v)
+            row?.addView(v, LinearLayout.LayoutParams(0, wrap, 1f).also { it.setMargins(ui.dp(6), ui.dp(5), ui.dp(6), ui.dp(5)) })
+        }
+        // keeps a lone last card at half width
+        if (ids.size % 2 == 1) row?.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f).also { it.setMargins(ui.dp(6), 0, ui.dp(6), 0) })
+        paint()
+
+        // on short screens (landscape) the preview scrolls with the list so the themes stay reachable
+        val tall = ctx.resources.configuration.screenHeightDp >= 600
+        if (tall) root.addView(holder, LinearLayout.LayoutParams(full, wrap))
+        else col.addView(holder, 0)
+        scroll.addView(col)
+        root.addView(scroll, LinearLayout.LayoutParams(full, 0, 1f))
+        root.addView(apply, LinearLayout.LayoutParams(full, wrap).also { it.setMargins(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(12)) })
+        applyInsets(root)
+        scroll.post { scroll.scrollTo(0, scrollY) }
+        return root
     }
 
-    val auto = ui.button("Follow system" + if (Prefs.theme == "system") "  ✓" else "", Prefs.theme == "system") { pick("system") }
-    col.addView(auto, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also {
-        it.setMargins(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(8))
-    })
-
-    var row: LinearLayout? = null
-    for ((i, th) in Themes.all.withIndex()) {
-        if (i % 2 == 0) {
-            row = LinearLayout(ctx)
-            col.addView(row)
-        }
-        val on = Prefs.theme == th.id
-        val card = LinearLayout(ctx)
-        card.orientation = LinearLayout.VERTICAL
-        card.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
-        card.background = ui.ripple(ui.rounded(th.bg, 18, if (on) 3 else 1, if (on) th.accent else ui.line))
-        val strip = View(ctx)
-        strip.background = ui.rounded(th.bar, 8, 1, th.line)
-        card.addView(strip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(22)))
-        val dots = LinearLayout(ctx)
-        dots.setPadding(0, ui.dp(10), 0, ui.dp(10))
-        for (color in intArrayOf(th.accent, th.accent2, th.chip)) {
-            val d = View(ctx)
-            d.background = ui.rounded(color, 12, 1, th.line)
-            dots.addView(d, LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)).also { it.rightMargin = ui.dp(8) })
-        }
-        card.addView(dots)
-        card.addView(ui.label(th.name + if (on) "  ✓" else "", 14f, th.text, true))
-        card.setOnClickListener { pick(th.id) }
-        row?.addView(card, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
-            it.setMargins(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
-        })
-    }
-
-    val sv = ScrollView(ctx)
-    sv.addView(col)
-    root.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-    applyInsets(root)
-    dialog = fullScreenDialog(ctx, root)
-    dialog.show()
+    val d = fullScreenDialog(ctx, build())
+    dialog = d
+    d.setOnDismissListener { onClosed() }
+    d.show()
 }

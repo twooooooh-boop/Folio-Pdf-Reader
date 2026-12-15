@@ -1426,7 +1426,7 @@ class PdfView(ctx: Context) : View(ctx) {
                 var sy = 1f
                 if (hx != 0 && abs(cx - ax) > 0.5f) sx = (ncx - ax) / (cx - ax)
                 if (hy != 0 && abs(cy - ay) > 0.5f) sy = (ncy - ay) / (cy - ay)
-                if (a.kind == Kind.IMAGE || a.kind == Kind.SYMBOL) {
+                if (a.kind == Kind.IMAGE || a.kind == Kind.SYMBOL || a.stamp) {
                     // pictures and symbols keep their proportions
                     val s = if (abs(sx - 1f) >= abs(sy - 1f)) abs(sx) else abs(sy)
                     sx = (if (sx < 0) -1f else 1f) * s

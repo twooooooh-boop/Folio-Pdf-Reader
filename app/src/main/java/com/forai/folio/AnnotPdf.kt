@@ -244,6 +244,7 @@ object AnnotPdf {
         d.setInt("FolioAlign", a.align)
         d.setInt("FolioSymbol", a.symbol)
         d.setFloat("FolioBorder", a.border)
+        if (a.stamp) d.setBoolean("FolioStamp", true)
         d.setInt("FolioBorderColor", a.borderColor)
         if (a.text.isNotEmpty()) d.setString("Contents", a.text)
         val bs = COSDictionary()
@@ -647,6 +648,7 @@ object AnnotPdf {
         a.align = d.getInt("FolioAlign", 0)
         a.border = d.getFloat("FolioBorder", 0f)
         a.symbol = d.getInt("FolioSymbol", 0)
+        a.stamp = d.getBoolean("FolioStamp", false)
         a.borderColor = d.getInt("FolioBorderColor", Color.BLACK)
         a.text = d.getString("Contents") ?: ""
         a.author = d.getString("T") ?: ""

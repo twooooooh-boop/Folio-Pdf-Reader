@@ -50,6 +50,11 @@ object Prefs {
         get() = sp.getString("author", "") ?: ""
         set(v) = sp.edit().putString("author", v).apply()
 
+    /** Size of newly placed stamps, 1.0 = normal. */
+    var stampScale: Float
+        get() = sp.getFloat("stampScale", 1f)
+        set(v) = sp.edit().putFloat("stampScale", v).apply()
+
     var rememberPage: Boolean
         get() = sp.getBoolean("rememberPage", true)
         set(v) = sp.edit().putBoolean("rememberPage", v).apply()

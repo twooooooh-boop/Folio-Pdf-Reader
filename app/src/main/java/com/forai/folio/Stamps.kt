@@ -60,38 +60,34 @@ object Stamps {
     fun custom(text: String, color: Int = RED) = Def("custom", "Custom", 4, text = text, color = color)
 
     private fun sizeText(a: Annot) {
-        val tp = Paint(Paint.ANTI_ALIAS_FLAG)
-        tp.typeface = Typeface.create(Typeface.SANS_SERIF, if (a.bold) Typeface.BOLD else Typeface.NORMAL)
-        tp.textSize = a.fontSize
-        var w = 0f
-        for (line in a.text.split("\n")) w = max(w, tp.measureText(line))
-        a.rects.add(RectF(0f, 0f, w + 2 * Annot.PAD + 14f, 0f))
+        a.rects.add(RectF(0f, 0f, a.stampWidth(), 0f))
         a.fit()
     }
 
     /** Builds the mark centred on (cx, cy) and keeps it inside the page. Returns null if the stamp needs setting up first. */
-    fun create(d: Def, page: Int, cx: Float, cy: Float, pw: Float, ph: Float): Annot? {
+    fun create(d: Def, page: Int, cx: Float, cy: Float, pw: Float, ph: Float, scale: Float = Prefs.stampScale): Annot? {
         val a: Annot
         when (d.type) {
             0 -> {
                 a = Annot(page, Kind.SYMBOL)
                 a.symbol = d.symbol
                 a.color = d.color
-                a.width = 2.8f
-                a.rects.add(RectF(0f, 0f, 24f, 24f))
+                a.width = 2.8f * scale
+                a.rects.add(RectF(0f, 0f, 24f * scale, 24f * scale))
             }
             3 -> {
                 val sig = Prefs.signature("initials") ?: return null
                 a = Annot(page, Kind.INK)
                 a.color = NAVY
-                a.width = 1.8f
-                for (s in sig) a.strokes.add(ArrayList(s.map { PointF(it.x * 60f, it.y * 60f) }))
+                a.width = 1.8f * scale
+                for (s in sig) a.strokes.add(ArrayList(s.map { PointF(it.x * 60f * scale, it.y * 60f * scale) }))
             }
             2 -> {
                 a = Annot(page, Kind.TEXT)
                 a.text = d.text
                 a.color = d.color
-                a.fontSize = 13f
+                a.fontSize = 13f * scale
+                a.stamp = true
                 sizeText(a)
             }
             else -> {
@@ -100,10 +96,11 @@ object Stamps {
                 a.color = d.color
                 a.bold = true
                 a.align = 1
-                a.fontSize = 15f
-                a.border = 2f
+                a.fontSize = 15f * scale
+                a.stamp = true
+                a.border = 2f * scale
                 a.borderColor = d.color
-                a.radius = 4f
+                a.radius = 4f * scale
                 sizeText(a)
             }
         }
@@ -118,7 +115,7 @@ object Stamps {
         return a
     }
 
-    fun preview(d: Def): Annot? = create(d, 0, 500f, 500f, 1000f, 1000f)
+    fun preview(d: Def): Annot? = create(d, 0, 500f, 500f, 1000f, 1000f, 1f)
 }
 
 private class StampChip(ctx: Context, val ui: Ui, val annot: Annot?, val caption: String?) : View(ctx) {
@@ -200,6 +197,9 @@ fun showStampPicker(ctx: Context, ui: Ui, onPick: (Stamps.Def) -> Unit) {
         return v
     }
 
+    col.addView(sectionLabel(ctx, ui, "SIZE"))
+    col.addView(sliderRow(ctx, ui, "Stamp size", 40f, 300f, Prefs.stampScale * 100f, "%") { Prefs.stampScale = it / 100f })
+    col.addView(ui.label("Applies to the next stamps you place. Drag the corners of a stamp to resize it afterwards.", 12f, ui.sub).also { it.setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(4)) })
     col.addView(sectionLabel(ctx, ui, "MARKS"))
     chipRowOf(Stamps.symbols.map { chip(it) })
     col.addView(sectionLabel(ctx, ui, "STAMPS"))

@@ -81,6 +81,7 @@ class Annot(var page: Int, val kind: Kind) {
     var border = 0f           // text box outline width
     var borderColor = Color.BLACK
     var symbol = 0            // SYMBOL: 0 check, 1 cross, 2 dot, 3 ring
+    var stamp = false         // text stamp: resizing scales the whole stamp, text included
     var image: ByteArray? = null
     private var bmp: Bitmap? = null
 
@@ -113,6 +114,7 @@ class Annot(var page: Int, val kind: Kind) {
         align = o.align
         border = o.border
         symbol = o.symbol
+        stamp = o.stamp
         borderColor = o.borderColor
         if (image !== o.image) bmp = null
         image = o.image
@@ -238,6 +240,10 @@ class Annot(var page: Int, val kind: Kind) {
      * flips it over that side instead of dragging the far edge along.
      */
     fun resizeAbout(ax: Float, ay: Float, sx: Float, sy: Float) {
+        if (kind == Kind.TEXT && stamp) {
+            resizeStamp(ax, ay, max(abs(sx), abs(sy)))
+            return
+        }
         for (s in strokes) for (p in s) p.set(ax + (p.x - ax) * sx, ay + (p.y - ay) * sy)
         for (r in rects) {
             val l = ax + (r.left - ax) * sx
@@ -247,6 +253,32 @@ class Annot(var page: Int, val kind: Kind) {
             r.set(min(l, rr), min(t, b), max(l, rr), max(t, b))
         }
         if (kind == Kind.TEXT) fit()
+    }
+
+    /** Width of a one-line-per-paragraph stamp, so the text never wraps whatever the font size. */
+    fun stampWidth(): Float {
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG)
+        tp.typeface = typeface()
+        tp.textSize = fontSize
+        var w = 0f
+        for (line in text.split("\n")) w = max(w, tp.measureText(line))
+        return w + 2 * PAD + 0.9f * fontSize
+    }
+
+    /** Scales the whole stamp (font, outline, corners and box) by [f] about the fixed point (ax, ay). */
+    private fun resizeStamp(ax: Float, ay: Float, f: Float) {
+        val r = rects.firstOrNull() ?: return
+        val old = RectF(r)
+        val nf = (fontSize * f).coerceIn(4f, 300f)
+        val k = nf / fontSize
+        fontSize = nf
+        border *= k
+        radius *= k
+        val nw = stampWidth()
+        if (ax >= old.centerX()) r.left = r.right - nw else r.right = r.left + nw
+        val keepBottom = ay >= old.centerY()
+        fit()
+        if (keepBottom) r.offset(0f, old.bottom - r.bottom)
     }
 
     fun transform(fn: (PointF) -> PointF) {
@@ -564,6 +596,7 @@ class Annot(var page: Int, val kind: Kind) {
             a.align = o.optInt("align", 0)
             a.border = o.optDouble("border", 0.0).toFloat()
             a.symbol = o.optInt("symbol", 0)
+            a.stamp = o.optBoolean("stamp")
             a.borderColor = o.optInt("borderColor", Color.BLACK)
             val img = o.optString("img", "")
             if (img.isNotEmpty()) a.image = Base64.decode(img, Base64.NO_WRAP)
@@ -597,7 +630,7 @@ class Annot(var page: Int, val kind: Kind) {
         if (replies.isNotEmpty()) o.put("replies", repliesToJson(replies))
         o.put("fill", fill).put("fillA", fillAlpha.toDouble()).put("dash", dash).put("radius", radius.toDouble())
         o.put("ends", ends).put("family", family).put("bold", bold).put("italic", italic).put("align", align)
-        o.put("border", border.toDouble()).put("borderColor", borderColor).put("symbol", symbol)
+        o.put("border", border.toDouble()).put("borderColor", borderColor).put("symbol", symbol).put("stamp", stamp)
         image?.let { o.put("img", Base64.encodeToString(it, Base64.NO_WRAP)) }
         val ss = JSONArray()
         for (s in strokes) {

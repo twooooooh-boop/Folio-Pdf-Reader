@@ -490,7 +490,7 @@ object AnnotPdf {
                         val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
                         val cv = Canvas(bmp)
                         cv.scale(scale, scale)
-                        cv.translate(Annot.PAD, Annot.PAD)
+                        cv.translate(Annot.PAD, Annot.PAD + a.textDy())
                         a.layout().draw(cv)
                         val img = LosslessFactory.createFromImage(pdd, bmp)
                         val bl = g.toUser(r.left, r.bottom)

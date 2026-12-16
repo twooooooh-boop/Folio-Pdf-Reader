@@ -1423,12 +1423,12 @@ class PdfView(ctx: Context) : View(ctx) {
                 var sy = 1f
                 if (hx != 0 && abs(cx - ax) > 0.5f) sx = (ncx - ax) / (cx - ax)
                 if (hy != 0 && abs(cy - ay) > 0.5f) sy = (ncy - ay) / (cy - ay)
-                // Corners keep the proportions of pictures and symbols; the side handles stretch one way only,
-                // like every other mark. Text keeps its proportions except on the left and right handles.
+                // Corners keep the proportions of pictures, symbols and stamps; the side handles stretch one way only,
+                // like every other mark. Plain text boxes keep their proportions except on the left and right handles.
                 val corner = dragHandle < 4
                 val keep = when (a.kind) {
                     Kind.IMAGE, Kind.SYMBOL -> corner
-                    Kind.TEXT -> dragHandle != 5 && dragHandle != 7
+                    Kind.TEXT -> if (a.stamp) corner else dragHandle != 5 && dragHandle != 7
                     else -> false
                 }
                 if (keep) {

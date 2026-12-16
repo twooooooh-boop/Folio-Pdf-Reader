@@ -240,7 +240,7 @@ class Annot(var page: Int, val kind: Kind) {
      * flips it over that side instead of dragging the far edge along.
      */
     fun resizeAbout(ax: Float, ay: Float, sx: Float, sy: Float) {
-        if (kind == Kind.TEXT && sy != 1f) {
+        if (kind == Kind.TEXT && sy != 1f && !(stamp && sx == 1f)) {
             // corners and top/bottom scale the whole box with its text; only the side handles change the width
             resizeText(ax, ay, max(abs(sx), abs(sy)))
             return
@@ -260,6 +260,11 @@ class Annot(var page: Int, val kind: Kind) {
                 val nw = stampWidth()
                 if (r != null && r.width() < nw) {
                     if (abs(ax - r.left) < 0.5f) r.right = r.left + nw else r.left = r.right - nw
+                }
+                // ...and never shorter than its text
+                val need = minTextHeight()
+                if (r != null && r.height() < need) {
+                    if (abs(ay - r.top) < 0.5f) r.bottom = r.top + need else r.top = r.bottom - need
                 }
             }
             fit()
@@ -286,6 +291,7 @@ class Annot(var page: Int, val kind: Kind) {
         border *= k
         radius *= k
         val nw = if (stamp) stampWidth() else old.width() * k
+        if (stamp) r.bottom = r.top + old.height() * k
         val midX = abs(ax - old.centerX()) < 0.5f
         if (midX) {
             r.left = old.centerX() - nw / 2
@@ -347,14 +353,23 @@ class Annot(var page: Int, val kind: Kind) {
         for (i in 0 until l.lineCount) {
             var line = text.substring(min(l.getLineStart(i), text.length), min(l.getLineEnd(i), text.length))
             line = line.trimEnd('\n', '\r')
-            out.add(Pair(line, PAD + l.getLineBaseline(i)))
+            out.add(Pair(line, PAD + textDy() + l.getLineBaseline(i)))
         }
         return out
     }
 
+    /** Height the text needs. A stamp can be stretched taller than this; its text then sits in the middle. */
+    fun minTextHeight() = layout().height + 2 * PAD
+
+    fun textDy(): Float {
+        val r = rects.firstOrNull() ?: return 0f
+        return if (stamp) max(0f, (r.height() - minTextHeight()) / 2f) else 0f
+    }
+
     fun fit() {
         val r = rects.firstOrNull() ?: return
-        r.bottom = r.top + layout().height + 2 * PAD
+        val need = minTextHeight()
+        r.bottom = r.top + if (stamp) max(r.height(), need) else need
     }
 
     private fun bitmap(): Bitmap? {
@@ -511,7 +526,7 @@ class Annot(var page: Int, val kind: Kind) {
                     c.drawRoundRect(RectF(r.left + h, r.top + h, r.right - h, r.bottom - h), radius, radius, p)
                 }
                 c.save()
-                c.translate(r.left + PAD, r.top + PAD)
+                c.translate(r.left + PAD, r.top + PAD + textDy())
                 layout().draw(c)
                 c.restore()
             }

@@ -126,6 +126,14 @@ fun settingsDialog(ctx: Context, ui: Ui, version: String, actions: SettingsActio
     col.addView(ui.label("Highlight colour", 13f, ui.sub).also { it.setPadding(ui.dp(12), ui.dp(10), 0, 0) })
     col.addView(colorRow(ctx, ui, Prefs.color("hl", 0xFFFFD600.toInt())) { Prefs.setColor("hl", it) })
 
+    section("Signature and initials")
+    col.addView(ui.button("Draw a new signature") {
+        signatureDialog(ctx, ui) { android.widget.Toast.makeText(ctx, "Signature saved", android.widget.Toast.LENGTH_SHORT).show() }
+    }, fill(ctx).also { it.setMargins(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4)) })
+    col.addView(ui.button("Draw new initials") {
+        signatureDialog(ctx, ui, "Your initials", "initials") { android.widget.Toast.makeText(ctx, "Initials saved", android.widget.Toast.LENGTH_SHORT).show() }
+    }, fill(ctx).also { it.setMargins(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4)) })
+
     section("Data on this device")
     fun action(label: String, message: String, done: String, run: () -> Unit) {
         col.addView(ui.button(label) {

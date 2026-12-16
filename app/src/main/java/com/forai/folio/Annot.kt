@@ -240,7 +240,7 @@ class Annot(var page: Int, val kind: Kind) {
      * flips it over that side instead of dragging the far edge along.
      */
     fun resizeAbout(ax: Float, ay: Float, sx: Float, sy: Float) {
-        if (kind == Kind.TEXT && (stamp || sy != 1f)) {
+        if (kind == Kind.TEXT && sy != 1f) {
             // corners and top/bottom scale the whole box with its text; only the side handles change the width
             resizeText(ax, ay, max(abs(sx), abs(sy)))
             return
@@ -253,7 +253,17 @@ class Annot(var page: Int, val kind: Kind) {
             val b = ay + (r.bottom - ay) * sy
             r.set(min(l, rr), min(t, b), max(l, rr), max(t, b))
         }
-        if (kind == Kind.TEXT) fit()
+        if (kind == Kind.TEXT) {
+            if (stamp) {
+                // a stamp can be made wider than its text, never narrower
+                val r = rects.firstOrNull()
+                val nw = stampWidth()
+                if (r != null && r.width() < nw) {
+                    if (abs(ax - r.left) < 0.5f) r.right = r.left + nw else r.left = r.right - nw
+                }
+            }
+            fit()
+        }
     }
 
     /** Width of a one-line-per-paragraph stamp, so the text never wraps whatever the font size. */

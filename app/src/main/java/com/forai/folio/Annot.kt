@@ -240,8 +240,9 @@ class Annot(var page: Int, val kind: Kind) {
      * flips it over that side instead of dragging the far edge along.
      */
     fun resizeAbout(ax: Float, ay: Float, sx: Float, sy: Float) {
-        if (kind == Kind.TEXT && stamp) {
-            resizeStamp(ax, ay, max(abs(sx), abs(sy)))
+        if (kind == Kind.TEXT && (stamp || sy != 1f)) {
+            // corners and top/bottom scale the whole box with its text; only the side handles change the width
+            resizeText(ax, ay, max(abs(sx), abs(sy)))
             return
         }
         for (s in strokes) for (p in s) p.set(ax + (p.x - ax) * sx, ay + (p.y - ay) * sy)
@@ -265,8 +266,8 @@ class Annot(var page: Int, val kind: Kind) {
         return w + 2 * PAD + 0.9f * fontSize
     }
 
-    /** Scales the whole stamp (font, outline, corners and box) by [f] about the fixed point (ax, ay). */
-    private fun resizeStamp(ax: Float, ay: Float, f: Float) {
+    /** Scales a text box or stamp (font, outline, corners and box) by [f] about the fixed point (ax, ay). */
+    private fun resizeText(ax: Float, ay: Float, f: Float) {
         val r = rects.firstOrNull() ?: return
         val old = RectF(r)
         val nf = (fontSize * f).coerceIn(4f, 300f)
@@ -274,11 +275,16 @@ class Annot(var page: Int, val kind: Kind) {
         fontSize = nf
         border *= k
         radius *= k
-        val nw = stampWidth()
-        if (ax >= old.centerX()) r.left = r.right - nw else r.right = r.left + nw
-        val keepBottom = ay >= old.centerY()
+        val nw = if (stamp) stampWidth() else old.width() * k
+        val midX = abs(ax - old.centerX()) < 0.5f
+        if (midX) {
+            r.left = old.centerX() - nw / 2
+            r.right = old.centerX() + nw / 2
+        } else if (ax >= old.centerX()) r.left = r.right - nw else r.right = r.left + nw
         fit()
-        if (keepBottom) r.offset(0f, old.bottom - r.bottom)
+        val midY = abs(ay - old.centerY()) < 0.5f
+        if (midY) r.offset(0f, old.centerY() - r.centerY())
+        else if (ay >= old.centerY()) r.offset(0f, old.bottom - r.bottom)
     }
 
     fun transform(fn: (PointF) -> PointF) {

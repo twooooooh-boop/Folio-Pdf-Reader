@@ -923,17 +923,8 @@ class PdfView(ctx: Context) : View(ctx) {
         }
         val cs = corners(r)
         val mids = arrayOf(PointF(r.centerX(), r.top), PointF(r.right, r.centerY()), PointF(r.centerX(), r.bottom), PointF(r.left, r.centerY()))
-        when (a.kind) {
-            Kind.TEXT -> {
-                out.add(Pair(5, mids[1]))
-                out.add(Pair(7, mids[3]))
-            }
-            Kind.IMAGE, Kind.SYMBOL -> for (k in 0..3) out.add(Pair(k, cs[k]))
-            else -> {
-                for (k in 0..3) out.add(Pair(k, cs[k]))
-                for (k in 0..3) out.add(Pair(4 + k, mids[k]))
-            }
-        }
+        for (k in 0..3) out.add(Pair(k, cs[k]))
+        for (k in 0..3) out.add(Pair(4 + k, mids[k]))
         return out
     }
 
@@ -1257,6 +1248,11 @@ class PdfView(ctx: Context) : View(ctx) {
             }
             Tool.SELECT -> {
                 val hit = if (pg >= 0 && p != null) store?.topAt(pg, p.x, p.y, tol) else null
+                if (!multiMode && hit != null && hit === selected && hit.kind == Kind.NOTE) {
+                    // tapping a selected note reads it
+                    host?.onEditText(hit)
+                    return
+                }
                 if (multiMode) toggleGroup(hit) else select(hit)
             }
             Tool.TEXT, Tool.NOTE, Tool.SIGN, Tool.STAMP -> if (pg >= 0 && p != null) host?.onPlace(tool, pg, p.x, p.y)
@@ -1416,8 +1412,9 @@ class PdfView(ctx: Context) : View(ctx) {
                     2, 3, 6 -> 1
                     else -> 0
                 }
-                val ax = if (hx < 0) b.right else b.left
-                val ay = if (hy < 0) b.bottom else b.top
+                // an edge handle grows the mark from the middle of the other axis
+                val ax = if (hx < 0) b.right else if (hx > 0) b.left else b.centerX()
+                val ay = if (hy < 0) b.bottom else if (hy > 0) b.top else b.centerY()
                 val cx = if (hx > 0) b.right else if (hx < 0) b.left else b.centerX()
                 val cy = if (hy > 0) b.bottom else if (hy < 0) b.top else b.centerY()
                 val ncx = (cx + dx).coerceIn(0f, pw[pg])
@@ -1426,8 +1423,9 @@ class PdfView(ctx: Context) : View(ctx) {
                 var sy = 1f
                 if (hx != 0 && abs(cx - ax) > 0.5f) sx = (ncx - ax) / (cx - ax)
                 if (hy != 0 && abs(cy - ay) > 0.5f) sy = (ncy - ay) / (cy - ay)
-                if (a.kind == Kind.IMAGE || a.kind == Kind.SYMBOL || a.stamp) {
-                    // pictures and symbols keep their proportions
+                val sideOfText = a.kind == Kind.TEXT && !a.stamp && (dragHandle == 5 || dragHandle == 7)
+                if (a.kind == Kind.IMAGE || a.kind == Kind.SYMBOL || a.kind == Kind.TEXT && !sideOfText || a.stamp) {
+                    // pictures, symbols, stamps and text keep their proportions (a text box can also be made wider or narrower)
                     val s = if (abs(sx - 1f) >= abs(sy - 1f)) abs(sx) else abs(sy)
                     sx = (if (sx < 0) -1f else 1f) * s
                     sy = (if (sy < 0) -1f else 1f) * s

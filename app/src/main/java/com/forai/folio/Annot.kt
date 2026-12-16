@@ -240,7 +240,7 @@ class Annot(var page: Int, val kind: Kind) {
      * flips it over that side instead of dragging the far edge along.
      */
     fun resizeAbout(ax: Float, ay: Float, sx: Float, sy: Float) {
-        if (kind == Kind.TEXT && sy != 1f && !(stamp && sx == 1f)) {
+        if (kind == Kind.TEXT && !stamp && sy != 1f) {
             // corners and top/bottom scale the whole box with its text; only the side handles change the width
             resizeText(ax, ay, max(abs(sx), abs(sy)))
             return
@@ -253,25 +253,13 @@ class Annot(var page: Int, val kind: Kind) {
             val b = ay + (r.bottom - ay) * sy
             r.set(min(l, rr), min(t, b), max(l, rr), max(t, b))
         }
-        if (kind == Kind.TEXT) {
-            if (stamp) {
-                // a stamp can be made wider than its text, never narrower
-                val r = rects.firstOrNull()
-                val nw = stampWidth()
-                if (r != null && r.width() < nw) {
-                    if (abs(ax - r.left) < 0.5f) r.right = r.left + nw else r.left = r.right - nw
-                }
-                // ...and never shorter than its text
-                val need = minTextHeight()
-                if (r != null && r.height() < need) {
-                    if (abs(ay - r.top) < 0.5f) r.bottom = r.top + need else r.top = r.bottom - need
-                }
-            }
-            fit()
-        }
+        if (kind == Kind.TEXT) fit()
     }
 
-    /** Width of a one-line-per-paragraph stamp, so the text never wraps whatever the font size. */
+    /**
+     * A stamp is drawn at its natural size (its text on one line, plus some breathing room) and then stretched
+     * to fill whatever rectangle it has, so it can be resized like a picture: any size, any side, no minimum.
+     */
     fun stampWidth(): Float {
         val tp = Paint(Paint.ANTI_ALIAS_FLAG)
         tp.typeface = typeface()
@@ -281,7 +269,18 @@ class Annot(var page: Int, val kind: Kind) {
         return w + 2 * PAD + 0.9f * fontSize
     }
 
-    /** Scales a text box or stamp (font, outline, corners and box) by [f] about the fixed point (ax, ay). */
+    fun stampLayout(): StaticLayout = layout((stampWidth() - 2 * PAD + 1f).toInt())
+
+    fun stampHeight(): Float = stampLayout().height + 2 * PAD
+
+    /** After the text or font of a stamp changed from a natural size of [oldW] x [oldH], keeps its look by scaling the box with it. */
+    fun rescaleStamp(oldW: Float, oldH: Float) {
+        val r = rects.firstOrNull() ?: return
+        if (oldW > 0f) r.right = r.left + r.width() * stampWidth() / oldW
+        if (oldH > 0f) r.bottom = r.top + r.height() * stampHeight() / oldH
+    }
+
+    /** Scales a plain text box (font, outline, corners and box) by [f] about the fixed point (ax, ay). */
     private fun resizeText(ax: Float, ay: Float, f: Float) {
         val r = rects.firstOrNull() ?: return
         val old = RectF(r)
@@ -290,8 +289,7 @@ class Annot(var page: Int, val kind: Kind) {
         fontSize = nf
         border *= k
         radius *= k
-        val nw = if (stamp) stampWidth() else old.width() * k
-        if (stamp) r.bottom = r.top + old.height() * k
+        val nw = old.width() * k
         val midX = abs(ax - old.centerX()) < 0.5f
         if (midX) {
             r.left = old.centerX() - nw / 2
@@ -329,14 +327,14 @@ class Annot(var page: Int, val kind: Kind) {
         return Typeface.create(base, style)
     }
 
-    fun layout(): StaticLayout {
+    fun layout(innerW: Int = max(((rects.firstOrNull() ?: RectF(0f, 0f, 120f + 2 * PAD, 0f)).width() - 2 * PAD).toInt(), 12)): StaticLayout {
         val tp = Shared.text
         tp.reset()
         tp.isAntiAlias = true
         tp.color = color
         tp.textSize = fontSize
         tp.typeface = typeface()
-        val w = max(((rects.firstOrNull()?.width() ?: 120f) - 2 * PAD).toInt(), 12)
+        val w = innerW
         val t = if (text.isEmpty()) " " else text
         val al = when (align) {
             1 -> Layout.Alignment.ALIGN_CENTER
@@ -347,29 +345,20 @@ class Annot(var page: Int, val kind: Kind) {
     }
 
     /** Wrapped lines as they are drawn, with the baseline of each one relative to the box top. */
-    fun textLines(): List<Pair<String, Float>> {
-        val l = layout()
+    fun textLines(l: StaticLayout = layout()): List<Pair<String, Float>> {
         val out = ArrayList<Pair<String, Float>>()
         for (i in 0 until l.lineCount) {
             var line = text.substring(min(l.getLineStart(i), text.length), min(l.getLineEnd(i), text.length))
             line = line.trimEnd('\n', '\r')
-            out.add(Pair(line, PAD + textDy() + l.getLineBaseline(i)))
+            out.add(Pair(line, PAD + l.getLineBaseline(i)))
         }
         return out
     }
 
-    /** Height the text needs. A stamp can be stretched taller than this; its text then sits in the middle. */
-    fun minTextHeight() = layout().height + 2 * PAD
-
-    fun textDy(): Float {
-        val r = rects.firstOrNull() ?: return 0f
-        return if (stamp) max(0f, (r.height() - minTextHeight()) / 2f) else 0f
-    }
-
     fun fit() {
+        if (stamp) return // a stamp keeps the box it was given
         val r = rects.firstOrNull() ?: return
-        val need = minTextHeight()
-        r.bottom = r.top + if (stamp) max(r.height(), need) else need
+        r.bottom = r.top + layout().height + 2 * PAD
     }
 
     private fun bitmap(): Bitmap? {
@@ -526,8 +515,17 @@ class Annot(var page: Int, val kind: Kind) {
                     c.drawRoundRect(RectF(r.left + h, r.top + h, r.right - h, r.bottom - h), radius, radius, p)
                 }
                 c.save()
-                c.translate(r.left + PAD, r.top + PAD + textDy())
-                layout().draw(c)
+                if (stamp) {
+                    val nw = stampWidth()
+                    val l = stampLayout()
+                    c.translate(r.left, r.top)
+                    c.scale(r.width() / nw, r.height() / (l.height + 2 * PAD))
+                    c.translate(PAD, PAD)
+                    l.draw(c)
+                } else {
+                    c.translate(r.left + PAD, r.top + PAD)
+                    layout().draw(c)
+                }
                 c.restore()
             }
             Kind.SYMBOL -> {

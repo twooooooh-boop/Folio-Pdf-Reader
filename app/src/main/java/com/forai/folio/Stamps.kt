@@ -60,8 +60,7 @@ object Stamps {
     fun custom(text: String, color: Int = RED) = Def("custom", "Custom", 4, text = text, color = color)
 
     private fun sizeText(a: Annot) {
-        a.rects.add(RectF(0f, 0f, a.stampWidth(), 0f))
-        a.fit()
+        a.rects.add(RectF(0f, 0f, a.stampWidth(), a.stampHeight()))
     }
 
     /** Builds the mark centred on (cx, cy) and keeps it inside the page. Returns null if the stamp needs setting up first. */

@@ -433,7 +433,12 @@ object AnnotPdf {
                 val d = base("FreeText", a, ur)
                 d.setString("DA", "/Helv ${a.fontSize} Tf ${cr / 255f} ${cg / 255f} ${cb / 255f} rg")
                 val r = a.rects[0]
-                val lines = a.textLines()
+                val nat = if (a.stamp) a.stampLayout() else null
+                val lines = if (nat != null) a.textLines(nat) else a.textLines()
+                // a stamp is written at its natural size and stretched into its box
+                val nw = if (nat != null) a.stampWidth() else 1f
+                val sxs = if (nat != null) r.width() / nw else 1f
+                val sys = if (nat != null) r.height() / (nat.height + 2 * Annot.PAD) else 1f
                 val o = g.toUser(0f, 0f)
                 val ex = g.toUser(1f, 0f)
                 val ey = g.toUser(0f, -1f)
@@ -446,7 +451,7 @@ object AnnotPdf {
                 } catch (e: Exception) {
                     plain = false
                 }
-                val inner = r.width() - 2 * Annot.PAD
+                val inner = if (nat != null) nw - 2 * Annot.PAD else r.width() - 2 * Annot.PAD
                 d.setItem("AP", ap(pdd, box) { cs, res ->
                     val gr = g.userRect(r)
                     if (a.fill != 0) {
@@ -478,8 +483,8 @@ object AnnotPdf {
                                 2 -> inner - w
                                 else -> 0f
                             }
-                            val pt = g.toUser(r.left + Annot.PAD + max(off, 0f), r.top + bl)
-                            cs.setTextMatrix(PdfMatrix(dx.x, dx.y, dy.x, dy.y, pt.x, pt.y))
+                            val pt = g.toUser(r.left + (Annot.PAD + max(off, 0f)) * sxs, r.top + bl * sys)
+                            cs.setTextMatrix(PdfMatrix(dx.x * sxs, dx.y * sxs, dy.x * sys, dy.y * sys, pt.x, pt.y))
                             cs.showText(line)
                         }
                         cs.endText()
@@ -490,8 +495,9 @@ object AnnotPdf {
                         val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
                         val cv = Canvas(bmp)
                         cv.scale(scale, scale)
-                        cv.translate(Annot.PAD, Annot.PAD + a.textDy())
-                        a.layout().draw(cv)
+                        if (nat != null) cv.scale(sxs, sys)
+                        cv.translate(Annot.PAD, Annot.PAD)
+                        (nat ?: a.layout()).draw(cv)
                         val img = LosslessFactory.createFromImage(pdd, bmp)
                         val bl = g.toUser(r.left, r.bottom)
                         cs.drawImage(img, PdfMatrix(dx.x * r.width(), dx.y * r.width(), dy.x * r.height(), dy.y * r.height(), bl.x, bl.y))

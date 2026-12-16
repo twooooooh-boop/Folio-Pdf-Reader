@@ -1470,8 +1470,10 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         if (sel.isNotEmpty()) {
             for (a in sel) {
                 if (a.kind == Kind.TEXT) {
+                    val ow = a.stampWidth()
+                    val oh = a.stampHeight()
                     a.fontSize = w
-                    a.fit()
+                    if (a.stamp) a.rescaleStamp(ow, oh) else a.fit()
                 } else a.width = w
             }
             pdf.refresh()
@@ -1662,8 +1664,10 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         if (a.kind == Kind.TEXT) {
             textEditorDialog(this, ui, a.copy(), "Edit text") { t ->
                 val before = a.copy()
+                val ow = a.stampWidth()
+                val oh = a.stampHeight()
                 a.assign(t)
-                a.fit()
+                if (a.stamp) a.rescaleStamp(ow, oh) else a.fit()
                 saveTextStyle(a)
                 store.modified(a, before)
             }

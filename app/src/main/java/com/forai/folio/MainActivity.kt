@@ -164,11 +164,69 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         if (i.action == Intent.ACTION_SEND) {
             @Suppress("DEPRECATION")
             val s = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-            if (s != null) open(s)
+            if (s != null) openExternal(s)
             return
         }
         val u = i.data ?: return
-        if (i.action == Intent.ACTION_VIEW) open(u)
+        if (i.action == Intent.ACTION_VIEW) openExternal(u)
+    }
+
+    /**
+     * Files sent to Folio from other apps usually come with a permission that ends when Folio closes, so the
+     * entry in Recent files would stop opening. Those are copied into Folio's own storage first.
+     */
+    private fun openExternal(u: Uri) {
+        if (u.scheme != "content" || u.authority?.startsWith(packageName) == true || canKeepAccess(u)) {
+            open(u)
+            return
+        }
+        Bg.io.execute {
+            var copy: File? = null
+            var err: Throwable? = null
+            try {
+                copy = importCopy(u)
+            } catch (t: Throwable) {
+                err = t
+            }
+            Bg.ui.post {
+                if (isFinishing) return@post
+                if (copy != null) {
+                    toast("Opened a copy kept inside Folio. Use Save a copy to put it somewhere else.")
+                    open(Uri.fromFile(copy))
+                } else error("Can't open this PDF", err)
+            }
+        }
+    }
+
+    private fun canKeepAccess(u: Uri): Boolean {
+        for (flags in intArrayOf(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION, Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
+            try {
+                contentResolver.takePersistableUriPermission(u, flags)
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return false
+    }
+
+    private fun importCopy(u: Uri): File {
+        var name = (queryName(u) ?: "document.pdf").replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifEmpty { "document.pdf" }
+        if (!name.endsWith(".pdf", true)) name += ".pdf"
+        if (name.length > 120) name = name.takeLast(120)
+        val dir = File(filesDir, "opened/" + Integer.toHexString(u.toString().hashCode()))
+        dir.mkdirs()
+        val f = File(dir, name)
+        if (f.exists() && f.length() > 8) return f // opened before: keep any edits saved into that copy
+        val tmp = File(dir, "$name.part")
+        (contentResolver.openInputStream(u) ?: throw IOException("Cannot read this file")).use { i ->
+            tmp.outputStream().use { o -> i.copyTo(o) }
+        }
+        if (tmp.length() < 8) {
+            tmp.delete()
+            throw IOException("The file is empty")
+        }
+        tmp.renameTo(f)
+        return f
     }
 
     override fun onConfigurationChanged(c: Configuration) {
@@ -293,7 +351,9 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun error(title: String, t: Throwable?) {
         if (isFinishing) return
         Crash.note(title, t)
-        val msg = t?.message ?: t?.javaClass?.simpleName ?: "Unknown error"
+        val msg = if (t is SecurityException) {
+            "Folio no longer has access to this file. Open it again from your Files app, or from the app that sent it."
+        } else t?.message ?: t?.javaClass?.simpleName ?: "Unknown error"
         AlertDialog.Builder(this).setTitle(title).setMessage(msg).setPositiveButton("OK", null).show()
     }
 

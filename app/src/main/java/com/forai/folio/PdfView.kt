@@ -192,6 +192,8 @@ class PdfView(ctx: Context) : View(ctx) {
     private var anim: ValueAnimator? = null
     private var panAnim: ValueAnimator? = null
     private var flingHandled = false
+    private var pendingSettle = false
+    private var scrolled = false
     private var thumbUntil = 0L
     private var scrub = false
 
@@ -260,6 +262,7 @@ class PdfView(ctx: Context) : View(ctx) {
                 dragAnnot(e2)
                 return true
             }
+            scrolled = true
             panX -= dx
             panY -= dy
             clamp()
@@ -281,6 +284,14 @@ class PdfView(ctx: Context) : View(ctx) {
             val maxX = if (cw <= width) panX.toInt() else 0
             val maxY = insetTop.toInt()
             val minY = min((height - insetBottom - ch).toInt(), maxY)
+            if (mode == ViewMode.BOOK && zoom > 1.05f) {
+                flingHandled = true
+                if (abs(vx) > abs(vy) && abs(vx) > 700f) {
+                    settleZoomed(if (vx < 0f) 1 else -1)
+                    return true
+                }
+                pendingSettle = true
+            }
             flinger.fling(panX.toInt(), panY.toInt(), vx.toInt(), vy.toInt(), minX, maxX, minY, maxY)
             postInvalidateOnAnimation()
             return true
@@ -428,6 +439,43 @@ class PdfView(ctx: Context) : View(ctx) {
         else if (vx > 700f) target = ceil(pos.toDouble()).toInt() - 1
         target = target.coerceIn(0, total - 1)
         animatePanX(width / 2f - centerOf(target) * ppp)
+    }
+
+    /** Left and right edge (page units) of the pages that make up spread [k] in book view. */
+    private fun spreadBounds(k: Int): FloatArray {
+        val n = docY.size
+        val a = pageOfSpread(k).coerceIn(0, n - 1)
+        val b = if (two && k > 0 && a + 1 < n) a + 1 else a
+        return floatArrayOf(dxs[a], dxs[b] + pw[b])
+    }
+
+    /**
+     * Book view while zoomed in: keep the screen on one page (or spread) instead of resting in the gap between two.
+     * [dir] is 1 or -1 after a quick sideways swipe, to move on to the next or previous page at the same zoom.
+     */
+    private fun settleZoomed(dir: Int) {
+        if (mode != ViewMode.BOOK || zoom <= 1.05f || docY.isEmpty()) return
+        val total = spreadTotal()
+        val p = ppp
+        val hw = width / 2f / p
+        val cx = (width / 2f - panX) / p
+        var k = Math.round(spreadPos(p)).coerceIn(0, total - 1)
+        var b = spreadBounds(k)
+        val slack = dp(24f) / p
+        var tcx: Float
+        if (dir > 0 && k < total - 1 && cx + hw >= b[1] - slack) {
+            k += 1
+            b = spreadBounds(k)
+            tcx = if (b[1] - b[0] <= 2 * hw) (b[0] + b[1]) / 2f else b[0] + hw
+        } else if (dir < 0 && k > 0 && cx - hw <= b[0] + slack) {
+            k -= 1
+            b = spreadBounds(k)
+            tcx = if (b[1] - b[0] <= 2 * hw) (b[0] + b[1]) / 2f else b[1] - hw
+        } else {
+            tcx = if (b[1] - b[0] <= 2 * hw) (b[0] + b[1]) / 2f else cx.coerceIn(b[0] + hw, b[1] - hw)
+        }
+        val target = width / 2f - tcx * p
+        if (abs(target - panX) > 1f) animatePanX(target)
     }
 
     fun select(a: Annot?) {
@@ -686,6 +734,7 @@ class PdfView(ctx: Context) : View(ctx) {
         a.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(an: Animator) {
                 if (mode == ViewMode.BOOK && zoom <= 1.05f) snapToPage(0f)
+                else settleZoomed(0)
             }
         })
         a.start()
@@ -703,6 +752,9 @@ class PdfView(ctx: Context) : View(ctx) {
             clamp()
             showThumb()
             postInvalidateOnAnimation()
+        } else if (pendingSettle) {
+            pendingSettle = false
+            if (!touching) settleZoomed(0)
         }
     }
 
@@ -1016,6 +1068,8 @@ class PdfView(ctx: Context) : View(ctx) {
             touching = true
             panAnim?.cancel()
             flingHandled = false
+            pendingSettle = false
+            scrolled = false
             multi = false
             parent?.requestDisallowInterceptTouchEvent(true)
         }
@@ -1040,6 +1094,7 @@ class PdfView(ctx: Context) : View(ctx) {
             if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
                 multi = false
                 if (mode == ViewMode.BOOK && zoom <= 1.05f) snapToPage(0f)
+                else settleZoomed(0)
             }
             return true
         }
@@ -1060,8 +1115,10 @@ class PdfView(ctx: Context) : View(ctx) {
                 val r = gestures.onTouchEvent(e)
                 if (selecting) selectionTouch(e)
                 if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                    val wasDrag = drag != Drag.NONE
                     endDrag()
                     if (mode == ViewMode.BOOK && zoom <= 1.05f && !flingHandled && !selecting && drag == Drag.NONE) snapToPage(0f)
+                    else if (mode == ViewMode.BOOK && zoom > 1.05f && !flingHandled && !selecting && !wasDrag && scrolled) settleZoomed(0)
                 }
                 r
             }

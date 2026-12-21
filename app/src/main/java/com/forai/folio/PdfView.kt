@@ -193,6 +193,8 @@ class PdfView(ctx: Context) : View(ctx) {
     private var panAnim: ValueAnimator? = null
     private var flingHandled = false
     private var pendingSettle = false
+    private var lastLevel = 0
+    private var prevLevel = 0
     private var scrolled = false
     private var thumbUntil = 0L
     private var scrub = false
@@ -286,11 +288,18 @@ class PdfView(ctx: Context) : View(ctx) {
             val minY = min((height - insetBottom - ch).toInt(), maxY)
             if (mode == ViewMode.BOOK && zoom > 1.05f) {
                 flingHandled = true
-                if (abs(vx) > abs(vy) && abs(vx) > 700f) {
-                    settleZoomed(if (vx < 0f) 1 else -1)
+                val r = panRangeX(Math.round(spreadPos(ppp)).coerceIn(0, spreadTotal() - 1))
+                val strong = abs(vx) > abs(vy) && abs(vx) > 700f
+                val outside = panX < r[0] - 1f || panX > r[1] + 1f
+                val atEdge = if (vx < 0f) panX <= r[0] + dp(24f) else panX >= r[1] - dp(24f)
+                if (outside || (strong && atEdge)) {
+                    settleZoomed(if (strong) (if (vx < 0f) 1 else -1) else 0)
                     return true
                 }
                 pendingSettle = true
+                flinger.fling(panX.toInt(), panY.toInt(), vx.toInt(), vy.toInt(), r[0].toInt(), r[1].toInt(), minY, maxY)
+                postInvalidateOnAnimation()
+                return true
             }
             flinger.fling(panX.toInt(), panY.toInt(), vx.toInt(), vy.toInt(), minX, maxX, minY, maxY)
             postInvalidateOnAnimation()
@@ -453,6 +462,17 @@ class PdfView(ctx: Context) : View(ctx) {
      * Book view while zoomed in: keep the screen on one page (or spread) instead of resting in the gap between two.
      * [dir] is 1 or -1 after a quick sideways swipe, to move on to the next or previous page at the same zoom.
      */
+    /** The left and right limits of panX that keep spread [k] on screen while zoomed. */
+    private fun panRangeX(k: Int): FloatArray {
+        val b = spreadBounds(k)
+        val p = ppp
+        if ((b[1] - b[0]) * p <= width) {
+            val c = width / 2f - (b[0] + b[1]) / 2f * p
+            return floatArrayOf(c, c)
+        }
+        return floatArrayOf(width - b[1] * p, -b[0] * p)
+    }
+
     private fun settleZoomed(dir: Int) {
         if (mode != ViewMode.BOOK || zoom <= 1.05f || docY.isEmpty()) return
         val total = spreadTotal()
@@ -462,12 +482,15 @@ class PdfView(ctx: Context) : View(ctx) {
         var k = Math.round(spreadPos(p)).coerceIn(0, total - 1)
         var b = spreadBounds(k)
         val slack = dp(24f) / p
+        // Dragged well past the page edge and let go: turn the page. Pages narrower than the screen just centre.
+        val wide = b[1] - b[0] > 2 * hw
+        val over = width * 0.22f / p
         var tcx: Float
-        if (dir > 0 && k < total - 1 && cx + hw >= b[1] - slack) {
+        if (k < total - 1 && ((dir > 0 && cx + hw >= b[1] - slack) || (dir == 0 && wide && cx + hw > b[1] + over))) {
             k += 1
             b = spreadBounds(k)
             tcx = if (b[1] - b[0] <= 2 * hw) (b[0] + b[1]) / 2f else b[0] + hw
-        } else if (dir < 0 && k > 0 && cx - hw <= b[0] + slack) {
+        } else if (k > 0 && ((dir < 0 && cx - hw <= b[0] + slack) || (dir == 0 && wide && cx - hw < b[0] - over))) {
             k -= 1
             b = spreadBounds(k)
             tcx = if (b[1] - b[0] <= 2 * hw) (b[0] + b[1]) / 2f else b[1] - hw
@@ -728,9 +751,17 @@ class PdfView(ctx: Context) : View(ctx) {
     private fun animateZoom(target: Float, fx: Float, fy: Float) {
         anim?.cancel()
         val start = zoom
+        // Zooming in book view: keep the tapped page filling the screen as it grows, so nothing slides afterwards.
+        val keep = if (mode == ViewMode.BOOK && target > 1.05f && docY.isNotEmpty()) Math.round(spreadPos(ppp)).coerceIn(0, spreadTotal() - 1) else -1
         val a = ValueAnimator.ofFloat(0f, 1f)
         a.duration = 220
-        a.addUpdateListener { zoomAt(start + (target - start) * (it.animatedValue as Float), fx, fy) }
+        a.addUpdateListener {
+            zoomAt(start + (target - start) * (it.animatedValue as Float), fx, fy)
+            if (keep >= 0 && zoom > 1.05f) {
+                val r = panRangeX(keep)
+                panX = panX.coerceIn(r[0], r[1])
+            }
+        }
         a.addListener(object : AnimatorListenerAdapter() {
             override fun onAnimationEnd(an: Animator) {
                 if (mode == ViewMode.BOOK && zoom <= 1.05f) snapToPage(0f)
@@ -857,33 +888,44 @@ class PdfView(ctx: Context) : View(ctx) {
 
         if (zoom > 1.15f) {
             val level = ceil(ln(zoom.toDouble()) / ln(2.0) * 2).toInt().coerceIn(1, 6)
-            val rs = fit * 2.0.pow(level / 2.0).toFloat()
-            val pagePxW = ceil(pw[i] * rs).toInt()
-            val pagePxH = ceil(ph[i] * rs).toInt()
-            val k = p / rs
-            val x0 = max(0f, -left) / k
-            val x1 = min(w, width - left) / k
-            val y0 = max(0f, -top) / k
-            val y1 = min(h, height - top) / k
-            if (x1 > x0 && y1 > y0) {
-                val tx0 = (x0 / TILE).toInt()
-                val tx1 = ((x1 - 1) / TILE).toInt().coerceAtLeast(tx0)
-                val ty0 = (y0 / TILE).toInt()
-                val ty1 = ((y1 - 1) / TILE).toInt().coerceAtLeast(ty0)
-                for (ty in ty0..ty1) for (tx in tx0..tx1) {
-                    val tw = min(TILE, pagePxW - tx * TILE)
-                    val th = min(TILE, pagePxH - ty * TILE)
-                    if (tw <= 0 || th <= 0) continue
-                    val key = "${d.gen}:$level:$i:$tx:$ty"
-                    wantedNow.add(key)
-                    val bmp = cache.get(key)
-                    if (bmp != null) {
-                        val dl = left + tx * TILE * k
-                        val dt = top + ty * TILE * k
-                        c.drawBitmap(bmp, null, RectF(dl, dt, dl + tw * k + 0.6f, dt + th * k + 0.6f), bmpPaint)
-                    } else reqs.add(Req(key, i, rs, tx * TILE, ty * TILE, tw, th))
+            if (level != lastLevel) {
+                prevLevel = lastLevel
+                lastLevel = level
+            }
+
+            /** Draws the sharp tiles of one zoom level that are ready; asks for the missing ones when [ask] is true. */
+            fun tiles(lv: Int, ask: Boolean) {
+                val rs = fit * 2.0.pow(lv / 2.0).toFloat()
+                val pagePxW = ceil(pw[i] * rs).toInt()
+                val pagePxH = ceil(ph[i] * rs).toInt()
+                val k = p / rs
+                val x0 = max(0f, -left) / k
+                val x1 = min(w, width - left) / k
+                val y0 = max(0f, -top) / k
+                val y1 = min(h, height - top) / k
+                if (x1 > x0 && y1 > y0) {
+                    val tx0 = (x0 / TILE).toInt()
+                    val tx1 = ((x1 - 1) / TILE).toInt().coerceAtLeast(tx0)
+                    val ty0 = (y0 / TILE).toInt()
+                    val ty1 = ((y1 - 1) / TILE).toInt().coerceAtLeast(ty0)
+                    for (ty in ty0..ty1) for (tx in tx0..tx1) {
+                        val tw = min(TILE, pagePxW - tx * TILE)
+                        val th = min(TILE, pagePxH - ty * TILE)
+                        if (tw <= 0 || th <= 0) continue
+                        val key = "${d.gen}:$lv:$i:$tx:$ty"
+                        if (ask) wantedNow.add(key)
+                        val bmp = cache.get(key)
+                        if (bmp != null) {
+                            val dl = left + tx * TILE * k
+                            val dt = top + ty * TILE * k
+                            c.drawBitmap(bmp, null, RectF(dl, dt, dl + tw * k + 0.6f, dt + th * k + 0.6f), bmpPaint)
+                        } else if (ask) reqs.add(Req(key, i, rs, tx * TILE, ty * TILE, tw, th))
+                    }
                 }
             }
+            // While the new, sharper tiles load, keep showing the last level's tiles instead of dropping back to the blurry page image.
+            if (prevLevel in 1..6 && prevLevel != level) tiles(prevLevel, false)
+            tiles(level, true)
         }
 
         if (tool == Tool.VIEW && flinger.isFinished) {

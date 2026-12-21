@@ -74,6 +74,8 @@ class PageScrubber(ctx: Context, private val ui: Ui) : View(ctx) {
     var count = 0
         set(v) {
             field = v
+            // A one-page document has nothing to slide through. INVISIBLE keeps the buttons beside it in place.
+            visibility = if (v <= 1) INVISIBLE else VISIBLE
             clampWindow()
             invalidate()
         }

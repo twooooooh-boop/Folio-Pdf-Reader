@@ -71,6 +71,7 @@ interface SettingsActions {
     fun themes(settings: Dialog)
     fun tour()
     fun report()
+    fun backup()
 }
 
 fun settingsDialog(ctx: Context, ui: Ui, version: String, actions: SettingsActions, onChanged: () -> Unit) {
@@ -128,11 +129,15 @@ fun settingsDialog(ctx: Context, ui: Ui, version: String, actions: SettingsActio
 
     section("Signature and initials")
     col.addView(ui.button("Draw a new signature") {
-        signatureDialog(ctx, ui) { android.widget.Toast.makeText(ctx, "Signature saved", android.widget.Toast.LENGTH_SHORT).show() }
+        signatureDialog(ctx, ui) { UndoToast.toast(ctx, "Signature saved", UndoToast.Kind.SUCCESS) }
     }, fill(ctx).also { it.setMargins(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4)) })
     col.addView(ui.button("Draw new initials") {
-        signatureDialog(ctx, ui, "Your initials", "initials") { android.widget.Toast.makeText(ctx, "Initials saved", android.widget.Toast.LENGTH_SHORT).show() }
+        signatureDialog(ctx, ui, "Your initials", "initials") { UndoToast.toast(ctx, "Initials saved", UndoToast.Kind.SUCCESS) }
     }, fill(ctx).also { it.setMargins(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4)) })
+
+    section("Backup")
+    col.addView(ui.button("Backup & restore") { actions.backup() }, fill(ctx).also { it.setMargins(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4)) })
+    col.addView(ui.label(Backup.lastLabel(), 12f, ui.sub).also { it.setPadding(ui.dp(12), 0, ui.dp(12), 0) })
 
     section("Data on this device")
     fun action(label: String, message: String, done: String, run: () -> Unit) {
@@ -168,7 +173,7 @@ fun settingsDialog(ctx: Context, ui: Ui, version: String, actions: SettingsActio
 
     val sv = ScrollView(ctx)
     sv.addView(col)
-    root.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+    root.addView(thumbed(ctx, ui, sv), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     applyInsets(root)
     dialog = fullScreenDialog(ctx, root)
     dialog.show()
@@ -245,7 +250,7 @@ fun bookmarksDialog(ctx: Context, ui: Ui, items: MutableList<Bookmark>, current:
     }
     empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
     root.addView(empty)
-    root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+    root.addView(thumbed(ctx, ui, list), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     applyInsets(root)
     dialog = fullScreenDialog(ctx, root)
     dialog.show()
@@ -427,7 +432,7 @@ fun confirmClear(ctx: Context, title: String, message: String, done: String, run
     AlertDialog.Builder(ctx).setTitle(title).setMessage(message)
         .setPositiveButton("Clear") { _, _ ->
             run()
-            android.widget.Toast.makeText(ctx, done, android.widget.Toast.LENGTH_SHORT).show()
+            UndoToast.toast(ctx, done, UndoToast.Kind.SUCCESS)
         }
         .setNegativeButton("Cancel", null).show()
 }

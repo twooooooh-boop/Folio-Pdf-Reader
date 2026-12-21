@@ -148,6 +148,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
         }
         handleIntent(intent)
         showCrashIfAny()
+        Backup.autoIfDue(this, appVersion(), false, { UndoToast.toast(this, it, UndoToast.Kind.ERROR) }) {}
         if (!Prefs.tourShown && intent?.data == null && intent?.action != Intent.ACTION_SEND) {
             Prefs.tourShown = true
             showTour(this)
@@ -346,7 +347,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     }
 
     private fun isDirty() = store.dirty || structDirty
-    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+    private fun toast(m: String) = UndoToast.toast(this, m)
 
     private fun error(title: String, t: Throwable?) {
         if (isFinishing) return
@@ -362,6 +363,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
     private fun buildUi() {
         toolButtons.clear()
         root = FrameLayout(this)
+        UndoToast.setRoot(root)
         root.setBackgroundColor(ui.bar)
         applyInsets(root, includeIme = false)
         topStack = LinearLayout(this)
@@ -748,6 +750,7 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             REQ_SAVEAS -> writeSaveAs(uri)
             REQ_TREE -> writeImages(uri)
             REQ_SCAN -> if (data?.getStringExtra("mode") == "append") mergeFrom(uri, null) else open(uri)
+            BackupScreen.REQ_PICK, BackupScreen.REQ_SAVE, BackupScreen.REQ_TREE -> backupScreen().onResult(req, uri)
         }
     }
 
@@ -2109,8 +2112,34 @@ class MainActivity : Activity(), PdfView.Host, PageOps {
             override fun report() {
                 shareReport()
             }
+
+            override fun backup() {
+                backupScreen().show()
+            }
         }
         settingsDialog(this, ui, v, actions) { applySettings() }
+    }
+
+    private var backupUi: BackupScreen? = null
+
+    private fun appVersion(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun backupScreen(): BackupScreen {
+        val b = backupUi ?: BackupScreen(this, ui) { backupRestored() }
+        backupUi = b
+        return b
+    }
+
+    /** After a restore: pick up the new bookmarks, theme and settings. */
+    private fun backupRestored() {
+        srcUri?.let { bookmarks = Prefs.bookmarks(it.toString()) }
+        applyTheme()
+        applySettings()
+        backupUi = null
     }
 
     private fun applySettings() {

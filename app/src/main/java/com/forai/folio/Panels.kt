@@ -62,7 +62,10 @@ fun applyInsets(v: View, extraTop: Int = 0, extraBottom: Int = 0, includeIme: Bo
 fun fullScreenDialog(ctx: Context, content: View): Dialog {
     val ui = Ui(ctx)
     val d = Dialog(ctx, if (ui.dark) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
-    d.setContentView(content)
+    val host = FrameLayout(ctx)
+    host.addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    UndoToast.track(host)
+    d.setContentView(host)
     d.window?.let { styleSystemBars(it, ui, ui.bar, ui.bar) }
     d.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     content.requestApplyInsets()
@@ -328,7 +331,7 @@ fun textEditorDialog(ctx: Context, ui: Ui, t: Annot, title: String, onDone: (Ann
     head.addView(tl, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
     head.addView(ui.button("Done", true) {
         if (t.text.isBlank()) {
-            Toast.makeText(ctx, "Type some text first", Toast.LENGTH_SHORT).show()
+            UndoToast.toast(ctx, "Type some text first", UndoToast.Kind.INFO)
         } else {
             dialog?.dismiss()
             onDone(t)
@@ -416,7 +419,7 @@ fun textEditorDialog(ctx: Context, ui: Ui, t: Annot, title: String, onDone: (Ann
 
     val sv = ScrollView(ctx)
     sv.addView(col)
-    root.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+    root.addView(thumbed(ctx, ui, sv), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     applyInsets(root)
     dialog = fullScreenDialog(ctx, root)
     dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -548,7 +551,7 @@ fun outlineDialog(ctx: Context, ui: Ui, items: List<OutlineEntry>, onPick: (Int)
                 onPick(items[i].page)
             }
         }
-        root.addView(lv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(thumbed(ctx, ui, lv), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     }
     applyInsets(root)
     dialog = fullScreenDialog(ctx, root)
@@ -658,7 +661,7 @@ class PagesPanel(private val ctx: Context, private val ui: Ui, private val doc: 
             toggle(i)
             true
         }
-        root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(thumbed(ctx, ui, grid), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val bottom = LinearLayout(ctx)
         bottom.orientation = LinearLayout.VERTICAL

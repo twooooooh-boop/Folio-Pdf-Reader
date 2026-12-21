@@ -39,7 +39,7 @@ class ShareProvider : ContentProvider() {
         return c
     }
 
-    override fun getType(uri: Uri) = "application/pdf"
+    override fun getType(uri: Uri) = if (uri.lastPathSegment?.endsWith(".json") == true) "application/json" else "application/pdf"
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, s: String?, a: Array<String>?) = 0
     override fun update(uri: Uri, v: ContentValues?, s: String?, a: Array<String>?) = 0

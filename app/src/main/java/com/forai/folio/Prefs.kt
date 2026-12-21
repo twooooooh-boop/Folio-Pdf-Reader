@@ -17,6 +17,9 @@ object Prefs {
         sp = c.getSharedPreferences("folio", Context.MODE_PRIVATE)
     }
 
+    /** The raw store, for Backup & restore. */
+    val store: SharedPreferences get() = sp
+
     var night: Boolean
         get() = sp.getBoolean("night", false)
         set(v) = sp.edit().putBoolean("night", v).apply()

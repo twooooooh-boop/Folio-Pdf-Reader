@@ -158,7 +158,7 @@ class MarksPanel(
                 }
             }
             lv.adapter = adapter
-            root.addView(lv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            root.addView(thumbed(ctx, ui, lv), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
 
         val foot = LinearLayout(ctx)
